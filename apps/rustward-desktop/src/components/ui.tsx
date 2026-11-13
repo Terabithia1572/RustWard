@@ -53,7 +53,7 @@ export function Badge({ tone = "neutral", children, title }: { tone?: Tone; chil
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${tones[tone]}`}
+      className={`inline-flex max-w-full items-center gap-1 whitespace-normal break-words rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${tones[tone]}`}
     >
       {children}
     </span>
@@ -76,9 +76,9 @@ export function Card({
       className={`min-w-0 rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 ${className}`}
     >
       {(title !== undefined || actions !== undefined) && (
-        <header className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
-          <h2 className="min-w-0 text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</h2>
-          <div className="flex shrink-0 items-center gap-2">{actions}</div>
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
+          <h2 className="min-w-0 flex-1 text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</h2>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
         </header>
       )}
       <div className="p-4">{children}</div>
@@ -184,17 +184,19 @@ export function Dialog({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const { t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
     const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button");
     first?.focus();
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4">

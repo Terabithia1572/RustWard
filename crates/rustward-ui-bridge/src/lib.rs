@@ -256,7 +256,9 @@ fn call_service_pipe(request: Request, auth_token: Option<String>) -> Result<Res
         | Request::ApplyCompoundPolicy { .. }
         | Request::RollbackCompoundPolicy
         | Request::RecoverDevice { .. }
-        | Request::ApplyBulkManufacturers { .. } => Duration::from_secs(25),
+        | Request::ApplyBulkManufacturers { .. }
+        | Request::SetEnforcementMode { .. }
+        | Request::ApplyAllowlistSelection { .. } => Duration::from_secs(25),
         _ => DEFAULT_TIMEOUT,
     };
     let conn = PipeConnection::connect(pipe, Duration::from_secs(5)).map_err(|e| match e {

@@ -24,7 +24,9 @@ pub mod dpapi;
 pub mod engine;
 pub mod eventlog_map;
 pub mod regdecode;
+pub mod setupapi_log;
 pub mod svc_control;
+pub mod volume_reader;
 pub mod wide;
 pub mod wts;
 
@@ -58,7 +60,20 @@ pub fn capture_device_install_policy(
 ) -> Result<rustward_enforcement::policy_inspect::CapturedPolicy, String> {
     #[cfg(windows)]
     {
-        policy_reader::capture(now_ms)
+        let mut captured = policy_reader::capture(now_ms)?;
+        let log = setupapi_log::read_default_setupapi_log();
+        captured.setupapi_log_readable = log.log_readable;
+        captured.setupapi_active_denials = log
+            .sections
+            .iter()
+            .filter(|s| log.has_active_policy_denial(&s.instance_id).is_some())
+            .map(|s| rustward_enforcement::policy_inspect::SetupApiDenialRecord {
+                instance_id: s.instance_id.clone(),
+                section_start: s.section_start.clone(),
+                error_detail: s.error_detail.clone(),
+            })
+            .collect();
+        Ok(captured)
     }
     #[cfg(not(windows))]
     {
@@ -160,7 +175,17 @@ pub fn assemble_live_inventory(
 pub fn collect_inventory(scope: EnumerationScope) -> Result<Inventory, InventoryError> {
     #[cfg(windows)]
     {
-        let (devices, warnings) = setupapi::enumerate(scope)?;
+        let (mut devices, warnings) = setupapi::enumerate(scope)?;
+        let disk_facts = volume_reader::collect_disk_volume_facts();
+        for dev in &mut devices {
+            if let Some(facts) = disk_facts.get(&dev.instance_id.to_ascii_uppercase()) {
+                dev.disk_number = facts.disk_number;
+                dev.bus_type = facts.bus_type.clone();
+                dev.drive_letters = facts.drive_letters.clone();
+                dev.volume_paths = facts.volume_paths.clone();
+                dev.is_system_disk = Some(facts.is_system_disk);
+            }
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());

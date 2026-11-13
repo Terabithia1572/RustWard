@@ -98,6 +98,7 @@ fn rules(identifier: Option<&str>, allowed: bool) -> (ValidatedCatalog, Validate
                 .into_iter()
                 .collect(),
             notes: None,
+            ..BrandEntry::default()
         }],
         reserved_generic_vendors: vec![],
     })
@@ -108,6 +109,7 @@ fn rules(identifier: Option<&str>, allowed: bool) -> (ValidatedCatalog, Validate
             workstation_id: "PC-TEST".into(),
             policy_version: 7,
             mode: PolicyMode::DryRun,
+            enforcement_mode: rustward_core::policy::PolicyEnforcementMode::DefaultDeny,
             catalog_version: "synthetic-1".into(),
             allowed_brands: if allowed {
                 vec![BrandRule {

@@ -61,6 +61,30 @@ pub struct DeviceRecord {
     /// Configuration Manager problem code, if any.
     #[serde(default)]
     pub problem_code: Option<u32>,
+    /// Windows PnP Container ID (`DEVPKEY_Device_ContainerId`), grouping all devnodes of one physical device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
+    /// Storage/transport bus type reported by OS or inferred (e.g. `USB`, `NVMe`, `SATA`, `SCSI`, `PCI`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_type: Option<String>,
+    /// Physical Device Object name (`DEVPKEY_Device_PDOName`), e.g. `\Device\0000007a`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdo_name: Option<String>,
+    /// Location paths (`DEVPKEY_Device_LocationPaths`) tracing PCI/USB port topology.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub location_paths: Vec<String>,
+    /// Physical disk index (e.g. `0` for `\\.\PhysicalDrive0`), when correlated to a DiskDrive node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_number: Option<u32>,
+    /// Mounted Win32 volume GUID paths associated with the physical disk (metadata read-only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_paths: Vec<String>,
+    /// Drive letters / mount points (e.g. `C:\`, `G:\`) associated with the physical disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drive_letters: Vec<String>,
+    /// True when Windows reports this disk hosts boot, system, or pagefile partitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_system_disk: Option<bool>,
 }
 
 impl DeviceRecord {
@@ -102,6 +126,22 @@ impl DeviceRecord {
         self.service
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case(service))
+    }
+
+    /// True when the node uses a USB mass-storage function driver (`USBSTOR` or `UASPStor`)
+    /// or enumerates directly under `USBSTOR\` / `UASPSTOR\`.
+    #[must_use]
+    pub fn is_usb_storage_driver(&self) -> bool {
+        self.service_is("USBSTOR")
+            || self.service_is("UASPStor")
+            || self.enumerator_name() == "USBSTOR"
+            || self.enumerator_name() == "UASPSTOR"
+    }
+
+    /// Categorize all identifiers observed on this PnP node into explicit semantic buckets.
+    #[must_use]
+    pub fn classified_identifiers(&self) -> Vec<crate::id_intel::ClassifiedIdentifier> {
+        crate::id_intel::classify_device_identifiers(self)
     }
 }
 

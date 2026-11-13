@@ -159,7 +159,7 @@ pub fn text(en: &str) -> String {
             nth(&q, 0)
         );
     }
-    if en.starts_with("brand ") && q.len() == 1 && en.contains("\": ") {
+    if en.starts_with("brand ") && !q.is_empty() && en.contains("\": ") {
         return technical(
             &format!("\"{}\" markası için kural üretilemedi.", nth(&q, 0)),
             en,
@@ -381,6 +381,13 @@ pub fn change(action: &str, brand_id: &str, summary_en: &str, names: Names<'_>) 
                     "Toplu işlem ile {} üreticinin tamamı açıkça reddedilenler listesine alındı.",
                     nth(&numbers(summary_en), 0)
                 )
+            } else if summary_en.contains("default-deny") || summary_en.contains("default_deny_selected") {
+                format!(
+                    "Toplu işlem ile Varsayılan Ret (Allowlist) modunda {} seçili izinli üretici etkinleştirildi.",
+                    nth(&numbers(summary_en), 0)
+                )
+            } else if summary_en.contains("unknown") || summary_en.contains("block_unknown_devices") {
+                "Bilinmeyen ve doğrulanmamış USB depolama aygıtları için Varsayılan Ret modu etkinleştirildi.".into()
             } else {
                 format!(
                     "Toplu işlem ile {} üreticinin tamamı yapılandırılmamış durumuna getirildi.",
@@ -388,6 +395,21 @@ pub fn change(action: &str, brand_id: &str, summary_en: &str, names: Names<'_>) 
                 )
             }
         }
+        "enforcement_mode_changed" => {
+            if summary_en.contains("DefaultDeny") || summary_en.contains("default_deny") {
+                "USB uygulama modu Varsayılan Ret (Allowlist) olarak güncellendi.".into()
+            } else {
+                "USB uygulama modu Varsayılan İzin (Denylist) olarak güncellendi.".into()
+            }
+        }
+        "allowlist_selection_applied" => format!(
+            "Varsayılan Ret (Allowlist) seçimi {} üretici ile güncellendi.",
+            nth(&numbers(summary_en), 0)
+        ),
+        "brand_hardware_id_verified" => format!(
+            "{name} üreticisi için {} donanım kimliği laboratuvar doğrulamasıyla eklendi.",
+            nth(&quoted(summary_en), 1)
+        ),
         "policy_restored" | "initialize" | "restore" => text(summary_en),
         _ => format!("{UNTRANSLATED}{summary_en}"),
     }
@@ -561,6 +583,10 @@ pub fn event(e: &SecurityEvent, names: Names<'_>) -> String {
         "compound_enforcement_rollback_started" => {
             "Birleşik Windows Grup İlkesi geri alma işlemi başlatıldı.".into()
         }
+        "compound_enforcement_rollback_triggered" => technical(
+            "Windows Grup İlkesi yazma veya yeniden okuma doğrulaması başarısız oldu; önceki ilke durumuna geri dönüş tetiklendi.",
+            m,
+        ),
         "compound_enforcement_rollback_verified" => {
             format!(
                 "Birleşik Windows Grup İlkesi geri alındı ({} üçüncü taraf engel kuralı kaldı).",

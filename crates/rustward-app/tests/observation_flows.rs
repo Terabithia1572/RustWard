@@ -196,18 +196,22 @@ fn full_kingston_episode_is_audited_once_and_ends_as_history() {
     }
     let key = kingston_key(&v);
 
-    // Policy applied, Code 1: newly observed and audited once.
+    // Policy applied, Code 1 (CM_PROB_NOT_CONFIGURED): must NOT yield InstallDenied or audit denial.
     r.policy(true);
     r.kingston(true, Some(1));
+    let v_code1 = r.observe();
+    assert!(v_code1.newly_observed_denials.is_empty());
+    assert_eq!(r.events("windows_install_denied_observed"), 0);
+    let k_code1 = v_code1.devices.iter().find(|d| d.device_key == key).unwrap();
+    assert_ne!(k_code1.observed.evidence, EvidenceLevel::InstallDenied);
+
+    // Code 28 (CM_PROB_FAILED_INSTALL): newly observed and audited once.
+    r.kingston(true, Some(28));
     let v = r.observe();
     assert_eq!(v.newly_observed_denials, vec![key.clone()]);
     assert_eq!(r.events("windows_install_denied_observed"), 1);
-    // Repeated refreshes and the reconnect (Code 28) do not repeat it.
     r.refresh();
     assert!(r.observe().newly_observed_denials.is_empty());
-    r.kingston(true, Some(28));
-    let v = r.observe();
-    assert!(v.newly_observed_denials.is_empty());
     assert_eq!(r.events("windows_install_denied_observed"), 1);
     let k = v.devices.iter().find(|d| d.device_key == key).unwrap();
     assert_eq!(k.observed.evidence, EvidenceLevel::InstallDenied);
@@ -402,8 +406,8 @@ fn dashboard_protection_state_follows_real_windows_evidence_only() {
     r.kingston(true, None);
     assert_eq!(protection(&r).state, "configured_unverified");
 
-    // Real denial without a RustWard session.
-    r.kingston(true, Some(1));
+    // Real denial without a RustWard session (CM_PROB_FAILED_INSTALL = 28).
+    r.kingston(true, Some(28));
     let p = protection(&r);
     assert_eq!(p.state, "denial_observed");
     assert_eq!(p.denied_now, 1);
@@ -425,7 +429,7 @@ fn dashboard_protection_state_follows_real_windows_evidence_only() {
     };
     let id = v.session.unwrap().session_id;
     r.policy(true);
-    r.kingston(true, Some(1));
+    r.kingston(true, Some(28));
     r.call(
         Request::VerifyEnforcementApplied {
             session_id: id.clone(),
@@ -441,7 +445,7 @@ fn dashboard_protection_state_follows_real_windows_evidence_only() {
     );
 
     // Disconnected: no current evidence any more.
-    r.kingston(false, Some(1));
+    r.kingston(false, Some(28));
     assert_eq!(protection(&r).state, "configured_unverified");
 
     // Rolled back by the administrator, not yet verified: the guided
@@ -531,9 +535,9 @@ fn phase6_assessment_summary_and_blockers_reflect_real_state() {
             .all(|b| !b.tr.is_empty() && !b.en.is_empty())
     );
 
-    // A real Windows denial of the Kingston: verified on the device only.
+    // A real Windows denial of the Kingston: verified on the device only (Code 28).
     r.policy(true);
-    r.kingston(true, Some(1));
+    r.kingston(true, Some(28));
     let k = get(&r.observe(), "0951:1666");
     assert_eq!(k.enforcement_category, Some(A::WindowsDenialVerified));
     let p = protection(&r);

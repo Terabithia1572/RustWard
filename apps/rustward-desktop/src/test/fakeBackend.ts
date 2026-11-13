@@ -3,6 +3,7 @@
 // bundled into the application and never shown as real data.
 import type { Backend } from "../api/client";
 import type {
+  AuthoritativePolicyStatus,
   BackupView,
   DashboardView,
   DeviceView,
@@ -11,6 +12,7 @@ import type {
   EnforcementReadinessView,
   EnforcementSessionView,
   LadderStepView,
+  PolicyEnforcementMode,
   SessionView,
   EventView,
   ObservedDevice,
@@ -120,6 +122,11 @@ export interface FakeState {
   retroactive: boolean;
   /** V1.1 audit chain verification flag. */
   auditChainValid: boolean;
+  /** V1.2 enforcement mode & authoritative status. */
+  enforcementMode: PolicyEnforcementMode;
+  authoritativeStatus: AuthoritativePolicyStatus;
+  /** Force the next GPO apply to simulate failure + automatic rollback. */
+  rollbackOnNextApply?: boolean;
 }
 
 const LADDER: [LadderStepView["code"], string, string][] = [
@@ -320,8 +327,16 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
     ],
     retroactive: true,
     auditChainValid: true,
+    enforcementMode: "default_allow",
+    authoritativeStatus: "verified_in_windows",
+    rollbackOnNextApply: false,
     ...init,
   };
+  state.manufacturers = state.manufacturers.map((m) => ({
+    ...m,
+    identifiers: [...m.identifiers],
+    ...(m.candidate_identifiers ? { candidate_identifiers: [...m.candidate_identifiers] } : {}),
+  }));
 
   const mutation = (summary: string): ResponseBody => {
     state.version += 1;
@@ -363,6 +378,8 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
     ];
     const mk = (st: string, tr: string, en: string, dtr: string, den: string): WindowsProtectionView => ({
       state: st,
+      authoritative_status: state.authoritativeStatus,
+      enforcement_mode: state.enforcementMode,
       label_tr: tr,
       label_en: en,
       detail_tr: dtr,
@@ -544,6 +561,8 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
             policy_version: state.version,
             catalog_version: "test",
             mode: "dry_run",
+            enforcement_mode: state.enforcementMode,
+            authoritative_status: state.authoritativeStatus,
             manufacturers: state.manufacturers,
             warnings: [],
             reserved_generic_vendors: ["GENERIC"],
@@ -926,11 +945,24 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
       case "preview_bulk_manufacturers": {
         const allowedCount = state.manufacturers.filter((m) => m.allowed && !m.denied).length;
         const deniedCount = state.manufacturers.filter((m) => m.denied).length;
+        const selectedIds = new Set(r.selected_brand_ids ?? []);
+        const modeAfter: PolicyEnforcementMode =
+          r.action === "default_deny_selected" || r.action === "block_unknown_devices"
+            ? "default_deny"
+            : state.enforcementMode;
+        const unverified = state.manufacturers
+          .filter(
+            (m) =>
+              (r.action === "default_deny_selected" ? selectedIds.has(m.id) : m.allowed) &&
+              !m.enforceable,
+          )
+          .map((m) => m.display_name);
         return {
           type: "bulk_preview",
           data: {
             action: r.action,
             current_policy_version: state.version,
+            enforcement_mode_after: modeAfter,
             total_manufacturers: state.manufacturers.length,
             currently_allowed: allowedCount,
             currently_denied: deniedCount,
@@ -941,6 +973,11 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
             connected_likely_allowed: state.devices.length,
             compiled_deny_ids_count: deniedCount,
             compiled_allow_ids_count: allowedCount,
+            affected_hardware_ids: [],
+            unverified_selected_brands: unverified,
+            conflicts: [],
+            warnings_tr: unverified.length > 0 ? ["Doğrulanmamış kimlik uyarısı"] : [],
+            warnings_en: unverified.length > 0 ? ["Unverified identity warning"] : [],
             preserved_custom_identifiers_count: 0,
             preserved_device_overrides_count: 0,
           },
@@ -949,6 +986,7 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
       case "apply_bulk_manufacturers": {
         checkVersion(r.expected_policy_version);
         state.retroactive = r.retroactive;
+        const selectedIds = new Set(r.selected_brand_ids ?? []);
         let updated = 0;
         for (const m of state.manufacturers) {
           updated += 1;
@@ -964,9 +1002,24 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
             m.enabled = false;
             m.allowed = false;
             m.denied = false;
+          } else if (r.action === "default_deny_selected") {
+            const allow = selectedIds.has(m.id);
+            m.enabled = allow;
+            m.allowed = allow;
+            m.denied = false;
           }
         }
+        if (r.action === "default_deny_selected" || r.action === "block_unknown_devices") {
+          state.enforcementMode = "default_deny";
+        }
         state.version += 1;
+        const rolledBack = Boolean(state.rollbackOnNextApply && r.apply_to_windows);
+        if (rolledBack) state.rollbackOnNextApply = false;
+        state.authoritativeStatus = rolledBack
+          ? "rollback_required"
+          : r.apply_to_windows
+            ? "verified_in_windows"
+            : "pending_changes";
         return {
           type: "bulk_apply_result",
           data: {
@@ -974,15 +1027,105 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
             policy_version: state.version,
             total_manufacturers: state.manufacturers.length,
             manufacturers_updated: updated,
-            applied_to_windows: r.apply_to_windows,
+            applied_to_windows: r.apply_to_windows && !rolledBack,
+            status: state.authoritativeStatus,
+            rollback_performed: rolledBack,
+            error_detail: rolledBack ? "Simulated GPO readback mismatch" : null,
             windows_plan: null,
-            windows_apply_result: r.apply_to_windows
+            windows_apply_result: r.apply_to_windows && !rolledBack
               ? { policy_version: state.version, catalog_version: "test", summary: "Bulk applied", warnings: [] }
               : null,
             warnings_tr: [],
             warnings_en: [],
           },
         };
+      }
+      case "set_enforcement_mode": {
+        checkVersion(r.expected_policy_version);
+        state.enforcementMode = r.mode;
+        state.retroactive = r.retroactive;
+        state.version += 1;
+        const rolledBack = Boolean(state.rollbackOnNextApply && r.apply_to_windows);
+        if (rolledBack) state.rollbackOnNextApply = false;
+        state.authoritativeStatus = rolledBack
+          ? "rollback_required"
+          : r.apply_to_windows
+            ? "verified_in_windows"
+            : "pending_changes";
+        return {
+          type: "bulk_apply_result",
+          data: {
+            action: "unconfigured_all",
+            policy_version: state.version,
+            total_manufacturers: state.manufacturers.length,
+            manufacturers_updated: 0,
+            applied_to_windows: r.apply_to_windows && !rolledBack,
+            status: state.authoritativeStatus,
+            rollback_performed: rolledBack,
+            error_detail: rolledBack ? "Simulated GPO failure" : null,
+            windows_plan: null,
+            windows_apply_result: r.apply_to_windows && !rolledBack
+              ? { policy_version: state.version, catalog_version: "test", summary: "Mode updated", warnings: [] }
+              : null,
+            warnings_tr: [],
+            warnings_en: [],
+          },
+        };
+      }
+      case "apply_allowlist_selection": {
+        checkVersion(r.expected_policy_version);
+        const allowSet = new Set(r.allowed_brand_ids);
+        let updated = 0;
+        for (const m of state.manufacturers) {
+          updated += 1;
+          m.allowed = allowSet.has(m.id);
+          m.enabled = allowSet.has(m.id);
+          m.denied = false;
+        }
+        state.enforcementMode = r.default_deny_mode ? "default_deny" : "default_allow";
+        state.version += 1;
+        const rolledBack = Boolean(state.rollbackOnNextApply && r.apply_to_windows);
+        if (rolledBack) state.rollbackOnNextApply = false;
+        state.authoritativeStatus = rolledBack
+          ? "rollback_required"
+          : r.apply_to_windows
+            ? "verified_in_windows"
+            : "pending_changes";
+        return {
+          type: "bulk_apply_result",
+          data: {
+            action: r.default_deny_mode ? "default_deny_selected" : "unconfigured_all",
+            policy_version: state.version,
+            total_manufacturers: state.manufacturers.length,
+            manufacturers_updated: updated,
+            applied_to_windows: r.apply_to_windows && !rolledBack,
+            status: state.authoritativeStatus,
+            rollback_performed: rolledBack,
+            error_detail: rolledBack ? "Simulated GPO rollback" : null,
+            windows_plan: null,
+            windows_apply_result: r.apply_to_windows && !rolledBack
+              ? { policy_version: state.version, catalog_version: "test", summary: "Allowlist applied", warnings: [] }
+              : null,
+            warnings_tr: [],
+            warnings_en: [],
+          },
+        };
+      }
+      case "verify_brand_hardware_id": {
+        const m = find(r.brand_id);
+        m.enforceable = true;
+        m.identifiers = [
+          ...m.identifiers,
+          {
+            kind: "hardware_id",
+            value: r.hardware_id,
+            verification: "lab_verified",
+            source: r.source,
+            enforceable: true,
+            vendor_level_ids: [r.hardware_id],
+          },
+        ];
+        return mutation(`verified ${r.hardware_id} for ${r.brand_id}`);
       }
       case "get_notification_feed":
         return {

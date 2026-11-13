@@ -103,28 +103,30 @@ fn current_state_after_rollback_is_no_restriction_and_accessible() {
 
 #[test]
 fn observed_block_is_install_denied_but_access_not_verified() {
-    for code in [1, 28] {
-        let o = run(applied_policy(), |s| set_kingston(s, true, Some(code)));
-        let k = dev(&o, KINGSTON);
-        assert!(k.states.contains(&S::WindowsInstallDenied));
-        assert!(k.states.contains(&S::WindowsAccessNotVerified));
-        assert!(!k.states.contains(&S::PolicyMismatch));
-        assert_eq!(k.evidence, EvidenceLevel::InstallDenied);
-        assert_eq!(
-            k.label_status_tr,
-            format!("Windows kurulumu engelledi (Kod {code})")
-        );
-        assert!(
-            k.explanation_tr
-                .contains("Okuma/yazma yolları ayrıca test edilmedi")
-        );
-        // The VendorC stick is not covered by the Windows rule: a discrepancy.
-        let a = dev(&o, VENDORC_STICK);
-        assert!(a.states.contains(&S::NoWindowsRestriction));
-        assert!(a.states.contains(&S::PolicyMismatch));
-        assert_eq!(a.evidence, EvidenceLevel::None);
-        assert_eq!(o.currently_denied().count(), 1);
-    }
+    let o = run(applied_policy(), |s| set_kingston(s, true, Some(28)));
+    let k = dev(&o, KINGSTON);
+    assert!(k.states.contains(&S::WindowsInstallDenied));
+    assert!(k.states.contains(&S::WindowsAccessNotVerified));
+    assert!(!k.states.contains(&S::PolicyMismatch));
+    assert_eq!(k.evidence, EvidenceLevel::InstallDenied);
+    assert_eq!(k.label_status_tr, "Windows kurulumu engelledi (Kod 28)");
+    assert!(
+        k.explanation_tr
+            .contains("Okuma/yazma yolları ayrıca test edilmedi")
+    );
+    // The VendorC stick is not covered by the Windows rule: a discrepancy.
+    let a = dev(&o, VENDORC_STICK);
+    assert!(a.states.contains(&S::NoWindowsRestriction));
+    assert!(a.states.contains(&S::PolicyMismatch));
+    assert_eq!(a.evidence, EvidenceLevel::None);
+    assert_eq!(o.currently_denied().count(), 1);
+
+    // CM_PROB_NOT_CONFIGURED (Code 1) alone NEVER qualifies as InstallDenied.
+    let o1 = run(applied_policy(), |s| set_kingston(s, true, Some(1)));
+    let k1 = dev(&o1, KINGSTON);
+    assert!(!k1.states.contains(&S::WindowsInstallDenied));
+    assert_eq!(k1.evidence, EvidenceLevel::PolicyOnly);
+    assert_eq!(o1.currently_denied().count(), 0);
 }
 
 #[test]

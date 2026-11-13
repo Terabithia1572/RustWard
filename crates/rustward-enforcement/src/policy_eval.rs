@@ -18,12 +18,13 @@
 //! - Device-ID rules match when "a hardware ID or compatible ID matches an
 //!   ID in this list".
 //! - `DenyUnspecified` prevents devices not described by other settings.
+//! - `DenyRemovableDevices` prevents installation of removable devices (modeled
+//!   after the `InstanceId > DeviceId > SetupClass > RemovableDevices` layer).
 //! - Rules act on **installation**; without the retroactive option, devices
 //!   installed before the policy keep working (see `installed_assessment`).
 //!
-//! Not modelled (reported as limitations): the "removable devices" layer
-//! (its registry value name is not in Microsoft's CSP mapping table), driver
-//! *updates* of installed devices, and multi-function device subtleties.
+//! Not modelled (reported as limitations): driver *updates* of installed
+//! devices, and multi-function device subtleties.
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,8 @@ pub enum RuleLayer {
     DeviceId,
     /// Device setup class lists.
     SetupClass,
+    /// Removable device restriction flag (`DenyRemovableDevices = 1`).
+    RemovableDevices,
     /// "Prevent installation of devices not described by other policy
     /// settings".
     Unspecified,
@@ -111,8 +114,31 @@ fn layer_of(list: &str) -> RuleLayer {
         "AllowInstanceIDs" | "DenyInstanceIDs" => RuleLayer::InstanceId,
         "AllowDeviceIDs" | "DenyDeviceIDs" => RuleLayer::DeviceId,
         "AllowDeviceClasses" | "DenyDeviceClasses" => RuleLayer::SetupClass,
+        "DenyRemovableDevices" => RuleLayer::RemovableDevices,
         _ => RuleLayer::Unspecified,
     }
+}
+
+fn is_removable_device(device: &DeviceRecord) -> bool {
+    if device.is_system_disk == Some(true) {
+        return false;
+    }
+    if device
+        .bus_type
+        .as_deref()
+        .is_some_and(|b| b.eq_ignore_ascii_case("USB"))
+        || device.is_usb_storage_driver()
+    {
+        return true;
+    }
+    let enum_name = device.enumerator_name();
+    let upper = device.instance_id.to_ascii_uppercase();
+    enum_name == "USB"
+        || enum_name == "USBSTOR"
+        || enum_name == "UASPSTOR"
+        || upper.starts_with("USB\\")
+        || upper.starts_with("USBSTOR\\")
+        || upper.starts_with("UASPSTOR\\")
 }
 
 /// Predict the installation outcome of `device` under `policy`.
@@ -131,6 +157,15 @@ pub fn evaluate_install(policy: &PolicySnapshot, device: &DeviceRecord) -> Insta
         ("DenyDeviceIDs", "AllowDeviceIDs", &ids),
         ("DenyDeviceClasses", "AllowDeviceClasses", &class),
     ];
+    let removable_denied = || {
+        (policy.dword("DenyRemovableDevices") == Some(1) && is_removable_device(device)).then(
+            || MatchedRule {
+                layer: RuleLayer::RemovableDevices,
+                list: "DenyRemovableDevices".into(),
+                entry: "1".into(),
+            },
+        )
+    };
     if policy.dword("AllowDenyLayered") == Some(1) {
         for (deny, allow, candidates) in layers {
             if let Some(rule) = find(policy, deny, candidates) {
@@ -140,12 +175,18 @@ pub fn evaluate_install(policy: &PolicySnapshot, device: &DeviceRecord) -> Insta
                 return InstallOutcome::Allowed { rule };
             }
         }
+        if let Some(rule) = removable_denied() {
+            return InstallOutcome::Prevented { rule };
+        }
     } else {
         // Default evaluation: any prevent rule has precedence over any allow.
         for (deny, _, candidates) in layers {
             if let Some(rule) = find(policy, deny, candidates) {
                 return InstallOutcome::Prevented { rule };
             }
+        }
+        if let Some(rule) = removable_denied() {
+            return InstallOutcome::Prevented { rule };
         }
         for (_, allow, candidates) in layers {
             if let Some(rule) = find(policy, allow, candidates) {

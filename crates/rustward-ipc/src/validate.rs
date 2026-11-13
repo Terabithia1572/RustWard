@@ -61,6 +61,11 @@ fn manufacturer(input: &ManufacturerInput) -> Result<(), IpcError> {
                     return Err(bad("usb_vid must be 4 hex digits"));
                 }
             }
+            IdentifierKind::HardwareId => {
+                text("hardware_id", &i.value, 260)?;
+                rustward_enforcement::compound_policy::validate_hardware_id(&i.value)
+                    .map_err(bad)?;
+            }
         }
     }
     if let Some(n) = &input.notes {
@@ -282,7 +287,7 @@ pub fn validate_request(r: &Request) -> Result<(), IpcError> {
             expected_policy_version,
             ..
         }
-        | Request::ApplyBulkManufacturers {
+        | Request::SetEnforcementMode {
             expected_policy_version,
             ..
         } => {
@@ -292,12 +297,52 @@ pub fn validate_request(r: &Request) -> Result<(), IpcError> {
                 Ok(())
             }
         }
+        Request::ApplyBulkManufacturers {
+            selected_brand_ids,
+            expected_policy_version,
+            ..
+        }
+        | Request::ApplyAllowlistSelection {
+            allowed_brand_ids: selected_brand_ids,
+            expected_policy_version,
+            ..
+        } => {
+            if *expected_policy_version == 0 {
+                return Err(bad("expected_policy_version must be at least 1"));
+            }
+            if selected_brand_ids.len() > 512 {
+                return Err(bad("too many selected brand IDs"));
+            }
+            for id in selected_brand_ids {
+                slug("brand_id", id)?;
+            }
+            Ok(())
+        }
+        Request::PreviewBulkManufacturers {
+            selected_brand_ids, ..
+        } => {
+            if selected_brand_ids.len() > 512 {
+                return Err(bad("too many selected brand IDs"));
+            }
+            for id in selected_brand_ids {
+                slug("brand_id", id)?;
+            }
+            Ok(())
+        }
+        Request::VerifyBrandHardwareId {
+            brand_id,
+            hardware_id,
+            source,
+        } => {
+            slug("brand_id", brand_id)?;
+            non_empty_text("source", source, MAX_TEXT_LEN)?;
+            rustward_enforcement::compound_policy::validate_hardware_id(hardware_id).map_err(bad)
+        }
         Request::GetAuthStatus
         | Request::Logout
         | Request::LockSession
         | Request::HeartbeatSession
         | Request::ListAppUsers
-        | Request::PreviewBulkManufacturers { .. }
         | Request::VerifyAuditChain
         | Request::GetAboutInfo => Ok(()),
         Request::GetNotificationFeed { after_event_id } => {

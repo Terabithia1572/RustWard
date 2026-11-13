@@ -18,9 +18,13 @@ rustward-enforcement.workspace = true
 thiserror.workspace = true
 # windows-sys is plain extern declarations and builds on every host.
 windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_EventLog",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Services",
     "Win32_System_RemoteDesktop",
     # Read-only policy inspection (policy_reader.rs): KEY_READ only.

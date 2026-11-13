@@ -30,6 +30,7 @@ import type {
   MutationView,
   NotificationFeedView,
   PolicyChangeView,
+  PolicyEnforcementMode,
   RecoveryResetView,
   Request,
   RestorePreviewView,
@@ -367,14 +368,22 @@ export class Api {
       "exit_authorized",
     );
   }
-  async previewBulkManufacturers(action: BulkManufacturerAction): Promise<BulkManufacturerPreviewView> {
+  async previewBulkManufacturers(
+    action: BulkManufacturerAction,
+    selectedBrandIds: string[] = [],
+  ): Promise<BulkManufacturerPreviewView> {
     return expect(
-      await this.call({ type: "preview_bulk_manufacturers", action }),
+      await this.call({
+        type: "preview_bulk_manufacturers",
+        action,
+        selected_brand_ids: selectedBrandIds,
+      }),
       "bulk_preview",
     );
   }
   async applyBulkManufacturers(args: {
     action: BulkManufacturerAction;
+    selectedBrandIds?: string[];
     applyToWindows: boolean;
     retroactive: boolean;
     expectedPolicyVersion: number;
@@ -383,11 +392,63 @@ export class Api {
       await this.call({
         type: "apply_bulk_manufacturers",
         action: args.action,
+        selected_brand_ids: args.selectedBrandIds ?? [],
         apply_to_windows: args.applyToWindows,
         retroactive: args.retroactive,
         expected_policy_version: args.expectedPolicyVersion,
       }),
       "bulk_apply_result",
+    );
+  }
+  async setEnforcementMode(args: {
+    mode: PolicyEnforcementMode;
+    applyToWindows: boolean;
+    retroactive: boolean;
+    expectedPolicyVersion: number;
+  }): Promise<BulkManufacturerApplyResultView> {
+    return expect(
+      await this.call({
+        type: "set_enforcement_mode",
+        mode: args.mode,
+        apply_to_windows: args.applyToWindows,
+        retroactive: args.retroactive,
+        expected_policy_version: args.expectedPolicyVersion,
+      }),
+      "bulk_apply_result",
+    );
+  }
+  async applyAllowlistSelection(args: {
+    allowedBrandIds: string[];
+    defaultDenyMode: boolean;
+    applyToWindows: boolean;
+    retroactive: boolean;
+    expectedPolicyVersion: number;
+  }): Promise<BulkManufacturerApplyResultView> {
+    return expect(
+      await this.call({
+        type: "apply_allowlist_selection",
+        allowed_brand_ids: args.allowedBrandIds,
+        default_deny_mode: args.defaultDenyMode,
+        apply_to_windows: args.applyToWindows,
+        retroactive: args.retroactive,
+        expected_policy_version: args.expectedPolicyVersion,
+      }),
+      "bulk_apply_result",
+    );
+  }
+  async verifyBrandHardwareId(args: {
+    brandId: string;
+    hardwareId: string;
+    source: string;
+  }): Promise<MutationView> {
+    return expect(
+      await this.call({
+        type: "verify_brand_hardware_id",
+        brand_id: args.brandId,
+        hardware_id: args.hardwareId,
+        source: args.source,
+      }),
+      "mutation",
     );
   }
   async notificationFeed(afterEventId?: number | null): Promise<NotificationFeedView> {

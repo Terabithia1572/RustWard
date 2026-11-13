@@ -50,6 +50,12 @@ pub enum PropKey {
     IsPresent,
     /// `DEVPKEY_Device_ProblemCode`
     ProblemCode,
+    /// `DEVPKEY_Device_ContainerId`
+    ContainerId,
+    /// `DEVPKEY_Device_PDOName`
+    PdoName,
+    /// `DEVPKEY_Device_LocationPaths`
+    LocationPaths,
 }
 
 impl PropKey {
@@ -71,6 +77,9 @@ impl PropKey {
             Self::Parent => "Parent",
             Self::IsPresent => "IsPresent",
             Self::ProblemCode => "ProblemCode",
+            Self::ContainerId => "ContainerId",
+            Self::PdoName => "PDOName",
+            Self::LocationPaths => "LocationPaths",
         }
     }
 }
@@ -196,6 +205,11 @@ pub fn read_device<S: DeviceSource>(
     let parent_instance_id = prop(PropKey::Parent).and_then(PropValue::into_string);
     let present = prop(PropKey::IsPresent).and_then(PropValue::into_bool);
     let problem_code = prop(PropKey::ProblemCode).and_then(PropValue::into_u32);
+    let container_id = prop(PropKey::ContainerId).and_then(PropValue::into_guid);
+    let pdo_name = prop(PropKey::PdoName).and_then(PropValue::into_string);
+    let location_paths = prop(PropKey::LocationPaths)
+        .map(PropValue::into_string_list)
+        .unwrap_or_default();
     Ok(DeviceRecord {
         instance_id,
         hardware_ids,
@@ -211,6 +225,10 @@ pub fn read_device<S: DeviceSource>(
         parent_instance_id,
         present,
         problem_code,
+        container_id,
+        pdo_name,
+        location_paths,
+        ..DeviceRecord::default()
     })
 }
 

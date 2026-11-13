@@ -34,10 +34,10 @@ pub mod removable_storage;
 use serde::{Deserialize, Serialize};
 
 pub use compound_policy::{
-    compile_compound_policy, extract_observed_policy, validate_hardware_id,
-    CompiledWindowsPolicy, CompoundPolicyDiff, CompoundPolicyPlanView,
-    ConfiguredIntention, DeviceOutcomeStatus, IdentityCoverage, LocalizedText,
-    ManufacturerPolicyView, ObservedWindowsPolicy, WindowsPolicyStatus,
+    AuthoritativePolicyStatus, CandidateIdentifierView, CompiledWindowsPolicy, CompoundPolicyDiff,
+    CompoundPolicyPlanView, ConfiguredIntention, DISK_DRIVE_CLASS_GUID, DeviceOutcomeStatus,
+    IdentityCoverage, LocalizedText, ManufacturerPolicyView, ObservedWindowsPolicy,
+    WindowsPolicyStatus, compile_compound_policy, extract_observed_policy, validate_hardware_id,
 };
 pub use device_install::DeviceInstallRestrictionProvider;
 

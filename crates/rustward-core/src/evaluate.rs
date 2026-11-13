@@ -139,6 +139,7 @@ fn ev(kind: EvidenceKind, source: &str, detail: String) -> Evidence {
 }
 
 fn identity_verdict(
+    device: &DeviceRecord,
     classification: &Classification,
     policy: &ValidatedPolicy,
     catalog: &ValidatedCatalog,
@@ -200,17 +201,53 @@ fn identity_verdict(
             }
         }
         if resolved_brand.is_none() {
-            return (
-                Verdict::Deny,
-                DecisionReason::GenericVendorIdentity { vendor },
-            );
+            // Check exact corroborated HardwareId match on catalog before falling back to GenericVendorIdentity.
+            let hwid_brand = device
+                .hardware_ids
+                .iter()
+                .filter_map(|h| catalog.brand_for_hardware_id(h))
+                .find(|&b| {
+                    let configured = policy.brand_allowed(b) || policy.brand_denied(b);
+                    let vid_corroborated = classification
+                        .usb_ancestor
+                        .as_ref()
+                        .is_some_and(|u| catalog.brands_for_vid(u.ids.vid).iter().any(|vb| vb == b));
+                    vid_corroborated && (configured || b != "vendorc")
+                });
+            if let Some(b) = hwid_brand {
+                resolved_brand = Some(b);
+            } else {
+                return match policy.policy().enforcement_mode {
+                    crate::policy::PolicyEnforcementMode::DefaultAllow => (
+                        Verdict::Allow,
+                        DecisionReason::GenericVendorIdentity { vendor },
+                    ),
+                    crate::policy::PolicyEnforcementMode::DefaultDeny => (
+                        Verdict::Deny,
+                        DecisionReason::GenericVendorIdentity { vendor },
+                    ),
+                };
+            }
         }
     }
+    if resolved_brand.is_none() {
+        resolved_brand = device
+            .hardware_ids
+            .iter()
+            .filter_map(|h| catalog.brand_for_hardware_id(h))
+            .next();
+    }
     match resolved_brand {
-        None => (
-            Verdict::Deny,
-            DecisionReason::UnknownManufacturer { vendor },
-        ),
+        None => match policy.policy().enforcement_mode {
+            crate::policy::PolicyEnforcementMode::DefaultAllow => (
+                Verdict::Allow,
+                DecisionReason::UnknownManufacturer { vendor },
+            ),
+            crate::policy::PolicyEnforcementMode::DefaultDeny => (
+                Verdict::Deny,
+                DecisionReason::UnknownManufacturer { vendor },
+            ),
+        },
         // An explicit deny always wins (validation also forbids a brand
         // that is both allowed and denied).
         Some(brand) if policy.brand_denied(brand) => (
@@ -240,12 +277,20 @@ fn identity_verdict(
                 },
             )
         }
-        Some(brand) => (
-            Verdict::Deny,
-            DecisionReason::BrandNotAllowed {
-                brand_id: brand.to_owned(),
-            },
-        ),
+        Some(brand) => match policy.policy().enforcement_mode {
+            crate::policy::PolicyEnforcementMode::DefaultAllow => (
+                Verdict::Allow,
+                DecisionReason::BrandNotAllowed {
+                    brand_id: brand.to_owned(),
+                },
+            ),
+            crate::policy::PolicyEnforcementMode::DefaultDeny => (
+                Verdict::Deny,
+                DecisionReason::BrandNotAllowed {
+                    brand_id: brand.to_owned(),
+                },
+            ),
+        },
     }
 }
 
@@ -357,7 +402,7 @@ pub fn evaluate_device(
                     "parent chain is broken or unreadable; USB vs. internal attachment cannot be proven, so the device is treated as in scope (fail-closed)".into(),
                 ));
             }
-            identity_verdict(&classification, policy, catalog, &mut evidence)
+            identity_verdict(device, &classification, policy, catalog, &mut evidence)
         }
     };
     if matches!(

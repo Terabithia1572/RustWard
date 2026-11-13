@@ -79,12 +79,16 @@ pub struct ManufacturerInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BulkManufacturerAction {
-    /// Allow all catalog manufacturers (clears explicit brand denies).
+    /// Allow all catalog manufacturers (clears explicit brand denies and uses default-allow posture).
     AllowAll,
-    /// Explicitly deny all catalog manufacturers (clears brand allow rules).
+    /// Explicitly deny all catalog manufacturers (clears brand allow rules and uses default-deny posture).
     ExplicitDenyAll,
     /// Clear both allow and explicit-deny rules for all manufacturers.
     UnconfiguredAll,
+    /// Default-deny / allowlist keeping only enabled allowed brands permitted and blocking everything else.
+    DefaultDenySelected,
+    /// Enable Default-Deny blocking unknown/unlisted/unverified USB storage while keeping existing explicit allow/deny rules.
+    BlockUnknownDevices,
 }
 
 /// An edit operation.
@@ -166,6 +170,25 @@ pub enum PolicyEdit {
         /// Bulk target state across all manufacturers in the catalog.
         action: BulkManufacturerAction,
     },
+    /// Switch overall Windows USB enforcement posture (`default_deny` vs `default_allow`).
+    SetEnforcementMode {
+        /// Target enforcement mode.
+        mode: crate::policy::PolicyEnforcementMode,
+    },
+    /// Atomically apply an explicit allowlist of manufacturer IDs in Default-Deny mode.
+    ApplyAllowlistSelection {
+        /// Selected brand IDs to permit exclusively.
+        brand_ids: Vec<String>,
+    },
+    /// Promote a non-generic Windows PnP Hardware ID onto an existing manufacturer as lab-verified.
+    VerifyBrandHardwareId {
+        /// Catalog brand id.
+        brand_id: String,
+        /// Exact verbatim PnP Hardware ID observed on connected hardware.
+        hardware_id: String,
+        /// Verification provenance note.
+        source: String,
+    },
 }
 
 impl PolicyEdit {
@@ -183,6 +206,9 @@ impl PolicyEdit {
             Self::SetDeviceDenied { .. } => "device_denied_changed",
             Self::SetDeviceAllowed { .. } => "device_allowed_changed",
             Self::BulkManufacturers { .. } => "bulk_manufacturers_changed",
+            Self::SetEnforcementMode { .. } => "enforcement_mode_changed",
+            Self::ApplyAllowlistSelection { .. } => "allowlist_selection_applied",
+            Self::VerifyBrandHardwareId { .. } => "brand_hardware_id_verified",
         }
     }
 }
@@ -342,6 +368,7 @@ fn snapshot_brand(state: &PolicyState, id: &str) -> Option<BrandSnapshot> {
                     match i.kind {
                         IdentifierKind::InquiryVendor => "inquiry_vendor",
                         IdentifierKind::UsbVid => "usb_vid",
+                        IdentifierKind::HardwareId => "hardware_id",
                     },
                     i.value,
                     serde_json::to_value(i.verification)
@@ -412,14 +439,16 @@ fn build_entry(id: String, input: &ManufacturerInput) -> Result<BrandEntry, Edit
         let value = clean_text("identifier value", &i.value)?;
         let value = match i.kind {
             IdentifierKind::UsbVid => value.to_ascii_uppercase(),
-            IdentifierKind::InquiryVendor => value,
+            IdentifierKind::InquiryVendor | IdentifierKind::HardwareId => value,
         };
         let source = clean_text("identifier source", &i.source)?;
         let dup = identifiers.iter().any(|x| {
             x.kind == i.kind
                 && match i.kind {
-                    // INQUIRY matching is case-insensitive after padding.
-                    IdentifierKind::InquiryVendor => x.value.eq_ignore_ascii_case(&value),
+                    // INQUIRY and PnP HardwareId matching is case-insensitive.
+                    IdentifierKind::InquiryVendor | IdentifierKind::HardwareId => {
+                        x.value.eq_ignore_ascii_case(&value)
+                    }
                     IdentifierKind::UsbVid => x.value == value,
                 }
         });
@@ -448,6 +477,7 @@ fn build_entry(id: String, input: &ManufacturerInput) -> Result<BrandEntry, Edit
         aliases,
         identifiers,
         notes,
+        ..BrandEntry::default()
     })
 }
 
@@ -761,16 +791,25 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
             };
             let already_matches = match action {
                 BulkManufacturerAction::AllowAll => {
-                    current.policy.denied_brands.is_empty()
+                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultAllow
+                        && current.policy.denied_brands.is_empty()
                         && already_active_in(&current.policy.allowed_brands)
                 }
                 BulkManufacturerAction::ExplicitDenyAll => {
-                    current.policy.allowed_brands.is_empty()
+                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                        && current.policy.allowed_brands.is_empty()
                         && already_active_in(&current.policy.denied_brands)
                 }
                 BulkManufacturerAction::UnconfiguredAll => {
                     current.policy.allowed_brands.is_empty()
                         && current.policy.denied_brands.is_empty()
+                }
+                BulkManufacturerAction::DefaultDenySelected => {
+                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                        && current.policy.allowed_brands.iter().all(|r| r.enabled)
+                }
+                BulkManufacturerAction::BlockUnknownDevices => {
+                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
                 }
             };
             if already_matches {
@@ -798,10 +837,12 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
             };
             match action {
                 BulkManufacturerAction::AllowAll => {
+                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultAllow;
                     next.policy.allowed_brands = build_rules();
                     next.policy.denied_brands.clear();
                 }
                 BulkManufacturerAction::ExplicitDenyAll => {
+                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
                     next.policy.allowed_brands.clear();
                     next.policy.denied_brands = build_rules();
                 }
@@ -809,8 +850,121 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
                     next.policy.allowed_brands.clear();
                     next.policy.denied_brands.clear();
                 }
+                BulkManufacturerAction::DefaultDenySelected => {
+                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
+                    next.policy.allowed_brands.retain(|r| r.enabled);
+                    next.policy.denied_brands.retain(|d| {
+                        !next.policy.allowed_brands.iter().any(|a| a.brand_id == d.brand_id)
+                    });
+                }
+                BulkManufacturerAction::BlockUnknownDevices => {
+                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
+                }
             }
             String::new()
+        }
+        PolicyEdit::SetEnforcementMode { mode } => {
+            if current.policy.enforcement_mode == *mode {
+                return Err(EditError::NoChange);
+            }
+            next.policy.enforcement_mode = *mode;
+            String::new()
+        }
+        PolicyEdit::ApplyAllowlistSelection { brand_ids } => {
+            let mut normalized_ids = Vec::new();
+            for raw in brand_ids {
+                let id = raw.trim().to_ascii_lowercase();
+                if id.is_empty() {
+                    continue;
+                }
+                if !next.catalog.brands.iter().any(|b| b.id == id) {
+                    return Err(EditError::NotFound { id });
+                }
+                if !normalized_ids.contains(&id) {
+                    normalized_ids.push(id);
+                }
+            }
+            let new_allows: Vec<BrandRule> = normalized_ids
+                .iter()
+                .map(|id| {
+                    let note = current
+                        .policy
+                        .allowed_brands
+                        .iter()
+                        .chain(current.policy.denied_brands.iter())
+                        .find(|r| r.brand_id == *id)
+                        .and_then(|r| r.note.clone());
+                    BrandRule {
+                        brand_id: id.clone(),
+                        enabled: true,
+                        note,
+                    }
+                })
+                .collect();
+            let same_allows = current.policy.allowed_brands == new_allows
+                && current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                && !current
+                    .policy
+                    .denied_brands
+                    .iter()
+                    .any(|d| normalized_ids.contains(&d.brand_id));
+            if same_allows {
+                return Err(EditError::NoChange);
+            }
+            next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
+            next.policy.allowed_brands = new_allows;
+            next.policy
+                .denied_brands
+                .retain(|d| !normalized_ids.contains(&d.brand_id));
+            String::new()
+        }
+        PolicyEdit::VerifyBrandHardwareId {
+            brand_id,
+            hardware_id,
+            source,
+        } => {
+            let clean_id = hardware_id.trim();
+            if !crate::id_intel::is_enforceable_hardware_id(clean_id) {
+                return Err(EditError::InvalidInput {
+                    detail: format!(
+                        "hardware ID {hardware_id:?} is generic, contains wildcards, or is not an enforceable PnP hardware ID"
+                    ),
+                });
+            }
+            let src_clean = clean_text("source", source)?;
+            if src_clean.is_empty() {
+                return Err(EditError::InvalidInput {
+                    detail: "verification source must not be empty".to_owned(),
+                });
+            }
+            let Some(brand) = next.catalog.brands.iter_mut().find(|b| b.id == *brand_id) else {
+                return Err(EditError::NotFound {
+                    id: brand_id.clone(),
+                });
+            };
+            if let Some(existing) = brand.identifiers.iter_mut().find(|i| {
+                i.kind == IdentifierKind::HardwareId && i.value.eq_ignore_ascii_case(clean_id)
+            }) {
+                if existing.verification == crate::catalog::Verification::LabVerified {
+                    return Err(EditError::NoChange);
+                }
+                existing.verification = crate::catalog::Verification::LabVerified;
+                existing.source = src_clean;
+            } else {
+                brand.identifiers.push(BrandIdentifier {
+                    kind: IdentifierKind::HardwareId,
+                    value: clean_id.to_owned(),
+                    verification: crate::catalog::Verification::LabVerified,
+                    source: src_clean,
+                });
+            }
+            for cand in &mut brand.candidate_identifiers {
+                if cand.value.eq_ignore_ascii_case(clean_id) && !cand.generic_or_unusable {
+                    cand.verification = crate::catalog::Verification::LabVerified;
+                }
+            }
+            catalog_changed = true;
+            brand_id.clone()
         }
     };
 
@@ -885,7 +1039,22 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
                 BulkManufacturerAction::UnconfiguredAll => {
                     format!("bulk manufacturer update: all {count} manufacturers unconfigured")
                 }
+                BulkManufacturerAction::DefaultDenySelected => {
+                    "bulk manufacturer update: default-deny allowlist activated for selected manufacturers".to_owned()
+                }
+                BulkManufacturerAction::BlockUnknownDevices => {
+                    "bulk manufacturer update: unknown USB storage devices blocked under default-deny".to_owned()
+                }
             }
+        }
+        PolicyEdit::SetEnforcementMode { mode } => {
+            format!("enforcement mode set to {:?}", mode)
+        }
+        PolicyEdit::ApplyAllowlistSelection { brand_ids } => {
+            format!("allowlist updated to {} selected manufacturer(s) in default-deny mode", brand_ids.len())
+        }
+        PolicyEdit::VerifyBrandHardwareId { hardware_id, .. } => {
+            format!("verified hardware ID {hardware_id:?} promoted for {brand_id:?}")
         }
     };
     let change = ChangeRecord {

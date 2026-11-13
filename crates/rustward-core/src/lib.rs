@@ -30,6 +30,7 @@ pub mod device;
 pub mod diff;
 pub mod evaluate;
 pub mod explain;
+pub mod id_intel;
 pub mod ids;
 pub mod names;
 pub mod plan;

@@ -575,6 +575,18 @@ pub struct ApprovedPolicyRecord {
     pub revision_id: String,
     /// Catalog version active when approved.
     pub catalog_version: String,
+    /// Effective enforcement posture (`default_deny` vs `default_allow`).
+    #[serde(default)]
+    pub enforcement_mode: rustward_core::policy::PolicyEnforcementMode,
+    /// Compiled Layer 1 `AllowInstanceIDs` protecting internal/system disks.
+    #[serde(default)]
+    pub allow_instance_ids: Vec<String>,
+    /// Compiled Layer 1 `DenyInstanceIDs` targeting blocked/unknown USB instances.
+    #[serde(default)]
+    pub deny_instance_ids: Vec<String>,
+    /// Compiled Layer 3 `DenyDeviceClasses` GUIDs.
+    #[serde(default)]
+    pub deny_device_classes: Vec<String>,
     /// Compiled RustWard-managed `DenyDeviceIDs` list.
     pub deny_ids: Vec<String>,
     /// Compiled RustWard-managed `AllowDeviceIDs` list.

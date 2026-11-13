@@ -65,6 +65,27 @@ export function ProtectionPanel({ p }: { p: WindowsProtectionView | undefined })
             ) : (
               <Badge>{t("prot.noEvidence")}</Badge>
             )}
+            {p?.enforcement_mode && (
+              <Badge tone={p.enforcement_mode === "default_deny" ? "warning" : "neutral"}>
+                {p.enforcement_mode === "default_deny"
+                  ? t("manufacturers.mode.defaultDeny")
+                  : t("manufacturers.mode.defaultAllow")}
+              </Badge>
+            )}
+            {p?.authoritative_status && (
+              <Badge
+                tone={
+                  p.authoritative_status === "verified_in_windows"
+                    ? "success"
+                    : p.authoritative_status === "error" ||
+                        p.authoritative_status === "rollback_required"
+                      ? "danger"
+                      : "info"
+                }
+              >
+                {t(`manufacturers.status.${p.authoritative_status}` as Parameters<typeof t>[0])}
+              </Badge>
+            )}
             {!p?.automated_apply_available ? (
               <Badge tone="warning">{t("prot.autoApply")}</Badge>
             ) : (

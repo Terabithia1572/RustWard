@@ -222,6 +222,18 @@
       "type": "apply_bulk_manufacturers"
     },
     {
+      "access": "administrator",
+      "type": "set_enforcement_mode"
+    },
+    {
+      "access": "administrator",
+      "type": "apply_allowlist_selection"
+    },
+    {
+      "access": "administrator",
+      "type": "verify_brand_hardware_id"
+    },
+    {
       "access": "read_only",
       "type": "get_notification_feed"
     },

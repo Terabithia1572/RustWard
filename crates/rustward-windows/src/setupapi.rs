@@ -15,9 +15,10 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Devices::Properties::{
     DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_Class, DEVPKEY_Device_ClassGuid,
-    DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_EnumeratorName,
-    DEVPKEY_Device_FriendlyName, DEVPKEY_Device_HardwareIds, DEVPKEY_Device_InstanceId,
-    DEVPKEY_Device_IsPresent, DEVPKEY_Device_Manufacturer, DEVPKEY_Device_Parent,
+    DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_ContainerId, DEVPKEY_Device_DeviceDesc,
+    DEVPKEY_Device_EnumeratorName, DEVPKEY_Device_FriendlyName, DEVPKEY_Device_HardwareIds,
+    DEVPKEY_Device_InstanceId, DEVPKEY_Device_IsPresent, DEVPKEY_Device_LocationPaths,
+    DEVPKEY_Device_Manufacturer, DEVPKEY_Device_PDOName, DEVPKEY_Device_Parent,
     DEVPKEY_Device_ProblemCode, DEVPKEY_Device_Service, DEVPROPTYPE,
 };
 use windows_sys::Win32::Foundation::{DEVPROPKEY, ERROR_INSUFFICIENT_BUFFER, GetLastError};
@@ -60,6 +61,9 @@ fn devpkey(key: PropKey) -> &'static DEVPROPKEY {
         PropKey::Parent => &DEVPKEY_Device_Parent,
         PropKey::IsPresent => &DEVPKEY_Device_IsPresent,
         PropKey::ProblemCode => &DEVPKEY_Device_ProblemCode,
+        PropKey::ContainerId => &DEVPKEY_Device_ContainerId,
+        PropKey::PdoName => &DEVPKEY_Device_PDOName,
+        PropKey::LocationPaths => &DEVPKEY_Device_LocationPaths,
     }
 }
 

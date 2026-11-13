@@ -215,6 +215,29 @@ impl Drop for KeyGuard {
     }
 }
 
+/// Canonical Windows `DeviceInstall\Restrictions` registry specification.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompoundGpoSpec {
+    /// Layer-1 instance allowlist (protects internal system/boot disks & explicit allowed instances).
+    pub allow_instance_ids: Vec<String>,
+    /// Layer-1 instance denylist (explicitly denied instances or non-allowed known USB storage instances).
+    pub deny_instance_ids: Vec<String>,
+    /// Whether `DenyInstanceIDs` applies retroactively.
+    pub deny_instance_ids_retroactive: bool,
+    /// Layer-2 verified non-generic hardware ID allowlist (e.g. `USBSTOR\DiskSanDisk_`, `SCSI\Disk_____USB_SanDisk_3.2Gen11.00`).
+    pub allow_device_ids: Vec<String>,
+    /// Layer-2 hardware ID denylist.
+    pub deny_device_ids: Vec<String>,
+    /// Whether `DenyDeviceIDs` applies retroactively.
+    pub deny_device_ids_retroactive: bool,
+    /// Layer-3 setup class GUID denylist (used ONLY in `DefaultDeny`, e.g. `{4d36e967-e325-11ce-bfc1-08002be10318}`).
+    pub deny_device_classes: Vec<String>,
+    /// Hard safety invariant: always `false` (`0`) so internal system disks are never uninstalled retroactively.
+    pub deny_device_classes_retroactive: bool,
+    /// Write `AllowDenyLayered = 1` when true; delete when false.
+    pub layered: bool,
+}
+
 /// GPO policy writer adapter for Windows Device Installation Restrictions.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GpoPolicyWriter;
@@ -316,37 +339,48 @@ impl GpoPolicyWriter {
         )
     }
 
-    /// Apply a compound multi-device restriction while preserving pre-existing
-    /// non-RustWard third-party `DenyDeviceIDs` / `AllowDeviceIDs` entries.
-    pub fn apply_compound_policy_preserving(
-        deny_hardware_ids: &[String],
-        allow_hardware_ids: &[String],
-        preserved_third_party_denies: &[String],
-        preserved_third_party_allows: &[String],
-        retroactive: bool,
-    ) -> Result<(), String> {
-        for hwid in deny_hardware_ids {
+    /// Apply a canonical [`CompoundGpoSpec`] atomically across Local GPO (`Registry.pol`) and HKLM.
+    pub fn apply_compound_spec(spec: &CompoundGpoSpec) -> Result<(), String> {
+        for hwid in &spec.deny_device_ids {
             Self::validate_hardware_id(hwid)?;
         }
-        for hwid in allow_hardware_ids {
+        for hwid in &spec.allow_device_ids {
             Self::validate_hardware_id(hwid)?;
         }
-        for entry in preserved_third_party_denies {
-            Self::validate_preserved_entry(entry)?;
+        for inst in spec.allow_instance_ids.iter().chain(spec.deny_instance_ids.iter()) {
+            Self::validate_preserved_entry(inst)?;
         }
-        for entry in preserved_third_party_allows {
-            Self::validate_preserved_entry(entry)?;
+        for cls in &spec.deny_device_classes {
+            Self::validate_preserved_entry(cls)?;
         }
 
-        let effective_denies = Self::merge_gpo_entries(deny_hardware_ids, preserved_third_party_denies);
-        let effective_allows = Self::merge_gpo_entries(allow_hardware_ids, preserved_third_party_allows);
+        let normalized = CompoundGpoSpec {
+            allow_instance_ids: Self::merge_gpo_entries(&spec.allow_instance_ids, &[]),
+            deny_instance_ids: Self::merge_gpo_entries(&spec.deny_instance_ids, &[]),
+            deny_instance_ids_retroactive: spec.deny_instance_ids_retroactive,
+            allow_device_ids: Self::merge_gpo_entries(&spec.allow_device_ids, &[]),
+            deny_device_ids: Self::merge_gpo_entries(&spec.deny_device_ids, &[]),
+            deny_device_ids_retroactive: spec.deny_device_ids_retroactive,
+            deny_device_classes: Self::merge_gpo_entries(&spec.deny_device_classes, &[]),
+            // Enforce DiskDrive non-retroactive safety invariant unconditionally.
+            deny_device_classes_retroactive: false,
+            layered: spec.layered
+                || !spec.allow_instance_ids.is_empty()
+                || !spec.allow_device_ids.is_empty(),
+        };
+
+        let all_empty = normalized.allow_instance_ids.is_empty()
+            && normalized.deny_instance_ids.is_empty()
+            && normalized.allow_device_ids.is_empty()
+            && normalized.deny_device_ids.is_empty()
+            && normalized.deny_device_classes.is_empty();
 
         #[cfg(windows)]
         {
             Self::ensure_valid_registry_pol();
             let _com = ComGuard::init();
             let mut gpo_raw: *mut c_void = ptr::null_mut();
-            // SAFETY: CoCreateInstance for CLSID_GROUP_POLICY_OBJECT.
+            // SAFETY: COM initialized by `ComGuard`; output pointer receives an `IGroupPolicyObject` interface freed by `GpoObject`.
             let hr = unsafe {
                 CoCreateInstance(
                     &CLSID_GROUP_POLICY_OBJECT,
@@ -360,41 +394,33 @@ impl GpoPolicyWriter {
                 return Err(format!("CoCreateInstance(CLSID_GroupPolicyObject) failed: HRESULT {hr:#X}"));
             }
             let gpo = GpoObject(gpo_raw.cast());
-            // SAFETY: Dereference valid vtable pointer from COM interface.
+            // SAFETY: `gpo.0` is non-null and points to a valid `IGroupPolicyObject` vtable pointer.
             let vtbl = unsafe { *gpo.0 };
-
-            // Open Local Machine GPO with registry load flag
-            // SAFETY: Call OpenLocalMachineGPO through valid COM vtable.
+            // SAFETY: `gpo.0` is a valid `IGroupPolicyObject` instance.
             let hr = unsafe { ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY) };
             if hr < 0 {
                 return Err(format!("OpenLocalMachineGPO failed: HRESULT {hr:#X}"));
             }
-
-            // Get Machine Registry root key in the GPO
             let mut h_gpo_root: HKEY = ptr::null_mut();
-            // SAFETY: Call GetRegistryKey through valid COM vtable.
+            // SAFETY: `gpo.0` has opened the local machine GPO and `h_gpo_root` receives a registry key handle guarded by `KeyGuard`.
             let hr = unsafe { ((*vtbl).GetRegistryKey)(gpo.0.cast::<c_void>(), GPO_SECTION_MACHINE, &mut h_gpo_root) };
             if hr < 0 || h_gpo_root.is_null() {
                 return Err(format!("GetRegistryKey(GPO_SECTION_MACHINE) failed: HRESULT {hr:#X}"));
             }
             let _gpo_root_guard = KeyGuard(h_gpo_root);
 
-            // Write compound restrictions into the GPO registry hive
-            Self::write_compound_restrictions_hive(
-                h_gpo_root,
-                GPO_RESTRICTIONS_SUBKEY,
-                &effective_denies,
-                &effective_allows,
-                retroactive,
-            )?;
+            if all_empty {
+                Self::clean_compound_restrictions_hive(h_gpo_root, GPO_RESTRICTIONS_SUBKEY)?;
+            } else {
+                Self::write_compound_spec_hive(h_gpo_root, GPO_RESTRICTIONS_SUBKEY, &normalized)?;
+            }
 
-            // Save GPO Machine section with Registry CSE Extension and GPE Snapin GUIDs
-            // SAFETY: Call Save through valid COM vtable.
+            // SAFETY: `gpo.0` holds the active machine GPO handle and static GUIDs identify the Registry CSE snap-in.
             let hr = unsafe {
                 ((*vtbl).Save)(
                     gpo.0.cast::<c_void>(),
-                    1, // bMachine = TRUE
-                    1, // bAdd = TRUE
+                    1,
+                    1,
                     &REGISTRY_EXTENSION_GUID,
                     &CLSID_GPE_SNAPIN,
                 )
@@ -403,26 +429,49 @@ impl GpoPolicyWriter {
                 return Err(format!("IGroupPolicyObject::Save failed: HRESULT {hr:#X}"));
             }
 
-            // Also mirror directly to HKLM for instantaneous PnP kernel visibility
-            Self::write_compound_restrictions_hive(
-                HKEY_LOCAL_MACHINE,
-                HKLM_RESTRICTIONS_PATH,
-                &effective_denies,
-                &effective_allows,
-                retroactive,
-            )?;
+            if all_empty {
+                Self::clean_compound_restrictions_hive(HKEY_LOCAL_MACHINE, HKLM_RESTRICTIONS_PATH)?;
+            } else {
+                Self::write_compound_spec_hive(HKEY_LOCAL_MACHINE, HKLM_RESTRICTIONS_PATH, &normalized)?;
+            }
 
-            // Trigger policy notification / PnP sweep
             Self::trigger_policy_refresh();
             Self::trigger_device_rescan();
-
             Ok(())
         }
         #[cfg(not(windows))]
         {
-            let _ = (effective_denies, effective_allows, retroactive);
+            let _ = normalized;
             Err("Local Group Policy operations require Windows".into())
         }
+    }
+
+    /// Apply a compound multi-device restriction while preserving pre-existing
+    /// non-RustWard third-party `DenyDeviceIDs` / `AllowDeviceIDs` entries.
+    pub fn apply_compound_policy_preserving(
+        deny_hardware_ids: &[String],
+        allow_hardware_ids: &[String],
+        preserved_third_party_denies: &[String],
+        preserved_third_party_allows: &[String],
+        retroactive: bool,
+    ) -> Result<(), String> {
+        for entry in preserved_third_party_denies {
+            Self::validate_preserved_entry(entry)?;
+        }
+        for entry in preserved_third_party_allows {
+            Self::validate_preserved_entry(entry)?;
+        }
+
+        let effective_denies = Self::merge_gpo_entries(deny_hardware_ids, preserved_third_party_denies);
+        let effective_allows = Self::merge_gpo_entries(allow_hardware_ids, preserved_third_party_allows);
+        let spec = CompoundGpoSpec {
+            deny_device_ids: effective_denies,
+            deny_device_ids_retroactive: retroactive,
+            allow_device_ids: effective_allows.clone(),
+            layered: !effective_allows.is_empty(),
+            ..CompoundGpoSpec::default()
+        };
+        Self::apply_compound_spec(&spec)
     }
 
     /// Restore compound policy by removing RustWard-managed restrictions from Local GPO COM API and direct registry.
@@ -444,83 +493,14 @@ impl GpoPolicyWriter {
         }
         let effective_denies = Self::merge_gpo_entries(&[], preserved_third_party_denies);
         let effective_allows = Self::merge_gpo_entries(&[], preserved_third_party_allows);
-
-        #[cfg(windows)]
-        {
-            Self::ensure_valid_registry_pol();
-            let _com = ComGuard::init();
-            let mut gpo_raw: *mut c_void = ptr::null_mut();
-            // SAFETY: CoCreateInstance for CLSID_GROUP_POLICY_OBJECT.
-            let hr = unsafe {
-                CoCreateInstance(
-                    &CLSID_GROUP_POLICY_OBJECT,
-                    ptr::null_mut(),
-                    CLSCTX_INPROC_SERVER,
-                    &IID_IGROUP_POLICY_OBJECT,
-                    &mut gpo_raw,
-                )
-            };
-            if hr >= 0 && !gpo_raw.is_null() {
-                let gpo = GpoObject(gpo_raw.cast());
-                // SAFETY: Dereference valid vtable pointer from COM interface.
-                let vtbl = unsafe { *gpo.0 };
-                // SAFETY: Call OpenLocalMachineGPO through valid COM vtable.
-                let hr = unsafe { ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY) };
-                if hr >= 0 {
-                    let mut h_gpo_root: HKEY = ptr::null_mut();
-                    // SAFETY: Call GetRegistryKey through valid COM vtable.
-                    let hr = unsafe { ((*vtbl).GetRegistryKey)(gpo.0.cast::<c_void>(), GPO_SECTION_MACHINE, &mut h_gpo_root) };
-                    if hr >= 0 && !h_gpo_root.is_null() {
-                        let _gpo_root_guard = KeyGuard(h_gpo_root);
-                        if effective_denies.is_empty() && effective_allows.is_empty() {
-                            let _ = Self::clean_compound_restrictions_hive(h_gpo_root, GPO_RESTRICTIONS_SUBKEY);
-                        } else {
-                            let _ = Self::write_compound_restrictions_hive(
-                                h_gpo_root,
-                                GPO_RESTRICTIONS_SUBKEY,
-                                &effective_denies,
-                                &effective_allows,
-                                false,
-                            );
-                        }
-                        // SAFETY: Call Save through valid COM vtable.
-                        let _ = unsafe {
-                            ((*vtbl).Save)(
-                                gpo.0.cast::<c_void>(),
-                                1, // bMachine = TRUE
-                                1, // bAdd = TRUE
-                                &REGISTRY_EXTENSION_GUID,
-                                &CLSID_GPE_SNAPIN,
-                            )
-                        };
-                    }
-                }
-            }
-
-            // Clean or preserve direct HKLM registry path
-            if effective_denies.is_empty() && effective_allows.is_empty() {
-                let _ = Self::clean_compound_restrictions_hive(HKEY_LOCAL_MACHINE, HKLM_RESTRICTIONS_PATH);
-            } else {
-                Self::write_compound_restrictions_hive(
-                    HKEY_LOCAL_MACHINE,
-                    HKLM_RESTRICTIONS_PATH,
-                    &effective_denies,
-                    &effective_allows,
-                    false,
-                )?;
-            }
-
-            // Trigger policy notification and hardware re-scan
-            Self::trigger_policy_refresh();
-            Self::trigger_device_rescan();
-
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (effective_denies, effective_allows);
-            Err("Local Group Policy operations require Windows".into())
-        }
+        let spec = CompoundGpoSpec {
+            deny_device_ids: effective_denies,
+            deny_device_ids_retroactive: false,
+            allow_device_ids: effective_allows.clone(),
+            layered: !effective_allows.is_empty(),
+            ..CompoundGpoSpec::default()
+        };
+        Self::apply_compound_spec(&spec)
     }
 
     fn validate_preserved_entry(entry: &str) -> Result<(), String> {
@@ -557,11 +537,13 @@ impl GpoPolicyWriter {
             .map_err(|e| format!("Device ID '{hwid}': {e}"))
     }
 
-    /// Targeted restart of a specific device node via Windows PnP utility (`pnputil /restart-device`).
-    ///
-    /// Used when a previously restricted device (in PnP Code 28) is newly allowed,
-    /// waking up the device node and instructing Windows SetupAPI to load drivers and mount volumes.
-    pub fn restart_device_instance(instance_id: &str) -> Result<(), String> {
+    /// Targeted restart of a USB storage device node via Windows PnP utility (`pnputil /restart-device`).
+    /// Supports `USBSTOR\`, `USB\`, `UASPSTOR\`, and ONLY permits `SCSI\` when `verified_usb_backed` is true
+    /// (never NVMe/VMware/PCI/IDE/SATA/ACPI/HID).
+    pub fn restart_usb_storage_device_instance(
+        instance_id: &str,
+        verified_usb_backed: bool,
+    ) -> Result<(), String> {
         let trimmed = instance_id.trim();
         if trimmed.is_empty() {
             return Err("device instance ID cannot be empty".into());
@@ -569,24 +551,29 @@ impl GpoPolicyWriter {
         if trimmed.len() > 260 {
             return Err("device instance ID exceeds maximum length".into());
         }
-        // Strict safety boundary: only allow USB or USBSTOR instance IDs
         let upper = trimmed.to_ascii_uppercase();
-        if !upper.starts_with("USBSTOR\\") && !upper.starts_with("USB\\") {
+        let allow_prefix = upper.starts_with("USBSTOR\\")
+            || upper.starts_with("USB\\")
+            || upper.starts_with("UASPSTOR\\")
+            || (verified_usb_backed && upper.starts_with("SCSI\\"));
+        if !allow_prefix {
             return Err(format!("refusing to restart non-USB device instance: '{trimmed}'"));
         }
         if upper.contains("NVME")
             || upper.contains("VMW_")
+            || upper.contains("VMWARE")
+            || upper.contains("VIRTUAL")
+            || upper.contains("SATA")
             || upper.contains("PCI\\")
-            || upper.contains("SCSI\\")
             || upper.contains("IDE\\")
             || upper.contains("ACPI\\")
+            || (!verified_usb_backed && upper.contains("SCSI\\"))
         {
             return Err(format!("refusing to restart protected system device: '{trimmed}'"));
         }
         if upper.contains("HID\\") || upper.contains("KBD") || upper.contains("MOU") {
             return Err(format!("refusing to restart input device: '{trimmed}'"));
         }
-        // Reject quotes, shell meta-characters, control characters, or newlines
         if trimmed.contains('"')
             || trimmed.contains('\'')
             || trimmed.contains(';')
@@ -616,9 +603,7 @@ impl GpoPolicyWriter {
             match res {
                 Ok(output) => {
                     let out = String::from_utf8_lossy(&output.stdout);
-                    // Pnputil typically returns 0 on success (or 3010 if restart needed)
                     if !output.status.success() && !out.contains("restarted") && !out.contains("başarıyla") {
-                        // If restart-device reported failure, attempt remove + directed scan fallback
                         let _ = std::process::Command::new("pnputil.exe")
                             .arg("/remove-device")
                             .arg(trimmed)
@@ -638,17 +623,101 @@ impl GpoPolicyWriter {
         }
     }
 
+    /// Targeted restart of a USB/USBSTOR device instance (keeps `SCSI\` blocked unless called via `restart_usb_storage_device_instance(_, true)`).
+    pub fn restart_device_instance(instance_id: &str) -> Result<(), String> {
+        Self::restart_usb_storage_device_instance(instance_id, false)
+    }
+
     #[cfg(windows)]
-    fn write_compound_restrictions_hive(
+    fn write_registry_list(
+        h_restr: HKEY,
+        list_name: &str,
+        retro_name: Option<&str>,
+        entries: &[String],
+        retroactive: bool,
+    ) {
+        let val_key = to_wide(list_name);
+        if !entries.is_empty() {
+            let dword_one = 1u32;
+            // SAFETY: `h_restr` is an open registry key handle and wide names/4-byte DWORD stack pointers remain valid during the call.
+            unsafe {
+                RegSetValueExW(
+                    h_restr,
+                    val_key.as_ptr(),
+                    0,
+                    REG_DWORD,
+                    (&raw const dword_one).cast::<u8>(),
+                    4,
+                );
+                if let Some(rn) = retro_name {
+                    let val_retro = to_wide(rn);
+                    let dword_retro = if retroactive { 1u32 } else { 0u32 };
+                    RegSetValueExW(
+                        h_restr,
+                        val_retro.as_ptr(),
+                        0,
+                        REG_DWORD,
+                        (&raw const dword_retro).cast::<u8>(),
+                        4,
+                    );
+                }
+                RegDeleteKeyW(h_restr, val_key.as_ptr());
+            }
+            let mut h_list: HKEY = ptr::null_mut();
+            // SAFETY: `h_restr` is valid and `val_key` is NUL-terminated UTF-16; returned handle is wrapped in `KeyGuard`.
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    h_restr,
+                    val_key.as_ptr(),
+                    0,
+                    ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE | KEY_READ | KEY_WOW64_64KEY,
+                    ptr::null(),
+                    &mut h_list,
+                    ptr::null_mut(),
+                )
+            };
+            if rc == ERROR_SUCCESS && !h_list.is_null() {
+                let _list_guard = KeyGuard(h_list);
+                for (idx, item) in entries.iter().enumerate() {
+                    let val_name = to_wide(&(idx + 1).to_string());
+                    let val_data = to_wide(item);
+                    let byte_len = u32::try_from(val_data.len() * 2).unwrap_or(u32::MAX);
+                    // SAFETY: `h_list` is valid and `val_name`/`val_data` remain live NUL-terminated UTF-16 buffers with matching `byte_len`.
+                    unsafe {
+                        RegSetValueExW(
+                            h_list,
+                            val_name.as_ptr(),
+                            0,
+                            REG_SZ,
+                            val_data.as_ptr().cast::<u8>(),
+                            byte_len,
+                        );
+                    }
+                }
+            }
+        } else {
+            // SAFETY: `h_restr` is valid and wide value/key name buffers live across each delete call.
+            unsafe {
+                RegDeleteKeyW(h_restr, val_key.as_ptr());
+                RegDeleteValueW(h_restr, val_key.as_ptr());
+                if let Some(rn) = retro_name {
+                    RegDeleteValueW(h_restr, to_wide(rn).as_ptr());
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn write_compound_spec_hive(
         root: HKEY,
         subkey_path: &str,
-        deny_hardware_ids: &[String],
-        allow_hardware_ids: &[String],
-        retroactive: bool,
+        spec: &CompoundGpoSpec,
     ) -> Result<(), String> {
         let wide_sub = to_wide(subkey_path);
         let mut h_restr: HKEY = ptr::null_mut();
-        // SAFETY: Create or open the registry key with administrative access rights.
+        // SAFETY: `root` is a valid parent `HKEY` and `wide_sub` is NUL-terminated UTF-16.
         let rc = unsafe {
             RegCreateKeyExW(
                 root,
@@ -667,101 +736,17 @@ impl GpoPolicyWriter {
         }
         let _restr_guard = KeyGuard(h_restr);
 
-        // 1. Manage DenyDeviceIDs
-        let val_deny = to_wide("DenyDeviceIDs");
-        let val_retro = to_wide("DenyDeviceIDsRetroactive");
-        let wide_list_deny = to_wide("DenyDeviceIDs");
-
-        if !deny_hardware_ids.is_empty() {
-            let dword_one = 1u32;
-            // SAFETY: Set DenyDeviceIDs and retroactive flag DWORD values on the valid open key.
-            unsafe {
-                RegSetValueExW(
-                    h_restr,
-                    val_deny.as_ptr(),
-                    0,
-                    REG_DWORD,
-                    (&raw const dword_one).cast::<u8>(),
-                    4,
-                );
-                let dword_retro = if retroactive { 1u32 } else { 0u32 };
-                RegSetValueExW(
-                    h_restr,
-                    val_retro.as_ptr(),
-                    0,
-                    REG_DWORD,
-                    (&raw const dword_retro).cast::<u8>(),
-                    4,
-                );
-            }
-
-            // Clean previous list subkey to prevent stale excess entries
-            // SAFETY: Delete any existing DenyDeviceIDs subkey to prevent stale entries.
-            unsafe {
-                RegDeleteKeyW(h_restr, wide_list_deny.as_ptr());
-            }
-
-            let mut h_list: HKEY = ptr::null_mut();
-            // SAFETY: Create or open the DenyDeviceIDs subkey with read/write permissions.
-            let rc = unsafe {
-                RegCreateKeyExW(
-                    h_restr,
-                    wide_list_deny.as_ptr(),
-                    0,
-                    ptr::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_WRITE | KEY_READ | KEY_WOW64_64KEY,
-                    ptr::null(),
-                    &mut h_list,
-                    ptr::null_mut(),
-                )
-            };
-            if rc == ERROR_SUCCESS && !h_list.is_null() {
-                let _list_guard = KeyGuard(h_list);
-                for (idx, hwid) in deny_hardware_ids.iter().enumerate() {
-                    let val_name = to_wide(&(idx + 1).to_string());
-                    let val_data = to_wide(hwid);
-                    let byte_len = u32::try_from(val_data.len() * 2).unwrap_or(u32::MAX);
-                    // SAFETY: Write the individual hardware ID into the indexed value.
-                    unsafe {
-                        RegSetValueExW(
-                            h_list,
-                            val_name.as_ptr(),
-                            0,
-                            REG_SZ,
-                            val_data.as_ptr().cast::<u8>(),
-                            byte_len,
-                        );
-                    }
-                }
-            }
-        } else {
-            // No deny IDs - clean deny list
-            // SAFETY: Clean DenyDeviceIDs subkey and values when the deny list is empty.
-            unsafe {
-                RegDeleteKeyW(h_restr, wide_list_deny.as_ptr());
-                RegDeleteValueW(h_restr, val_deny.as_ptr());
-                RegDeleteValueW(h_restr, val_retro.as_ptr());
-            }
+        // Always purge DenyUnspecified so layered allow rules cannot be shadowed unexpectedly.
+        // SAFETY: `h_restr` is open and `to_wide("DenyUnspecified")` stays live for `RegDeleteValueW`.
+        unsafe {
+            RegDeleteValueW(h_restr, to_wide("DenyUnspecified").as_ptr());
         }
 
-        // 2. Manage AllowDeviceIDs
-        let val_allow = to_wide("AllowDeviceIDs");
         let val_layered = to_wide("AllowDenyLayered");
-        let wide_list_allow = to_wide("AllowDeviceIDs");
-
-        if !allow_hardware_ids.is_empty() {
+        if spec.layered {
             let dword_one = 1u32;
-            // SAFETY: Set AllowDeviceIDs and AllowDenyLayered DWORD values on the valid open key.
+            // SAFETY: `h_restr` is open and `dword_one` provides 4 bytes for `REG_DWORD`.
             unsafe {
-                RegSetValueExW(
-                    h_restr,
-                    val_allow.as_ptr(),
-                    0,
-                    REG_DWORD,
-                    (&raw const dword_one).cast::<u8>(),
-                    4,
-                );
                 RegSetValueExW(
                     h_restr,
                     val_layered.as_ptr(),
@@ -771,55 +756,37 @@ impl GpoPolicyWriter {
                     4,
                 );
             }
-
-            // SAFETY: Delete any existing AllowDeviceIDs subkey to prevent stale entries.
-            unsafe {
-                RegDeleteKeyW(h_restr, wide_list_allow.as_ptr());
-            }
-
-            let mut h_list: HKEY = ptr::null_mut();
-            // SAFETY: Create or open the AllowDeviceIDs subkey with read/write permissions.
-            let rc = unsafe {
-                RegCreateKeyExW(
-                    h_restr,
-                    wide_list_allow.as_ptr(),
-                    0,
-                    ptr::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_WRITE | KEY_READ | KEY_WOW64_64KEY,
-                    ptr::null(),
-                    &mut h_list,
-                    ptr::null_mut(),
-                )
-            };
-            if rc == ERROR_SUCCESS && !h_list.is_null() {
-                let _list_guard = KeyGuard(h_list);
-                for (idx, hwid) in allow_hardware_ids.iter().enumerate() {
-                    let val_name = to_wide(&(idx + 1).to_string());
-                    let val_data = to_wide(hwid);
-                    let byte_len = u32::try_from(val_data.len() * 2).unwrap_or(u32::MAX);
-                    // SAFETY: Write the individual hardware ID into the indexed value.
-                    unsafe {
-                        RegSetValueExW(
-                            h_list,
-                            val_name.as_ptr(),
-                            0,
-                            REG_SZ,
-                            val_data.as_ptr().cast::<u8>(),
-                            byte_len,
-                        );
-                    }
-                }
-            }
         } else {
-            // No allow IDs - clean allow list
-            // SAFETY: Clean AllowDeviceIDs subkey and values when the allow list is empty.
+            // SAFETY: `h_restr` is open and `val_layered` is NUL-terminated UTF-16.
             unsafe {
-                RegDeleteKeyW(h_restr, wide_list_allow.as_ptr());
-                RegDeleteValueW(h_restr, val_allow.as_ptr());
                 RegDeleteValueW(h_restr, val_layered.as_ptr());
             }
         }
+
+        Self::write_registry_list(h_restr, "AllowInstanceIDs", None, &spec.allow_instance_ids, false);
+        Self::write_registry_list(
+            h_restr,
+            "DenyInstanceIDs",
+            Some("DenyInstanceIDsRetroactive"),
+            &spec.deny_instance_ids,
+            spec.deny_instance_ids_retroactive,
+        );
+        Self::write_registry_list(h_restr, "AllowDeviceIDs", None, &spec.allow_device_ids, false);
+        Self::write_registry_list(
+            h_restr,
+            "DenyDeviceIDs",
+            Some("DenyDeviceIDsRetroactive"),
+            &spec.deny_device_ids,
+            spec.deny_device_ids_retroactive,
+        );
+        // Never allow DenyDeviceClassesRetroactive = 1.
+        Self::write_registry_list(
+            h_restr,
+            "DenyDeviceClasses",
+            Some("DenyDeviceClassesRetroactive"),
+            &spec.deny_device_classes,
+            false,
+        );
 
         Ok(())
     }
@@ -831,7 +798,7 @@ impl GpoPolicyWriter {
     ) -> Result<(), String> {
         let wide_sub = to_wide(subkey_path);
         let mut h_restr: HKEY = ptr::null_mut();
-        // SAFETY: Open the registry key to remove device restrictions.
+        // SAFETY: `root` is a valid open `HKEY` and `wide_sub` is NUL-terminated UTF-16.
         let rc = unsafe {
             RegOpenKeyExW(
                 root,
@@ -842,30 +809,38 @@ impl GpoPolicyWriter {
             )
         };
         if rc != ERROR_SUCCESS || h_restr.is_null() {
-            return Ok(()); // Already absent
+            return Ok(());
         }
         let _restr_guard = KeyGuard(h_restr);
 
-        // Delete subkeys and values managed by RustWard
-        // SAFETY: Clean up all RustWard-managed restriction subkeys and values from the Restrictions key.
+        // SAFETY: `h_restr` is an open registry key handle and each temporary UTF-16 buffer lives through the call.
         unsafe {
-            RegDeleteKeyW(h_restr, to_wide("DenyDeviceIDs").as_ptr());
-            RegDeleteValueW(h_restr, to_wide("DenyDeviceIDs").as_ptr());
-            RegDeleteValueW(h_restr, to_wide("DenyDeviceIDsRetroactive").as_ptr());
-
-            RegDeleteKeyW(h_restr, to_wide("AllowDeviceIDs").as_ptr());
-            RegDeleteValueW(h_restr, to_wide("AllowDeviceIDs").as_ptr());
-            RegDeleteValueW(h_restr, to_wide("AllowDenyLayered").as_ptr());
+            for list in [
+                "AllowInstanceIDs",
+                "DenyInstanceIDs",
+                "AllowDeviceIDs",
+                "DenyDeviceIDs",
+                "DenyDeviceClasses",
+            ] {
+                RegDeleteKeyW(h_restr, to_wide(list).as_ptr());
+                RegDeleteValueW(h_restr, to_wide(list).as_ptr());
+            }
+            for flag in [
+                "AllowDenyLayered",
+                "DenyUnspecified",
+                "DenyInstanceIDsRetroactive",
+                "DenyDeviceIDsRetroactive",
+                "DenyDeviceClassesRetroactive",
+            ] {
+                RegDeleteValueW(h_restr, to_wide(flag).as_ptr());
+            }
         }
 
-        // Drop the handle before deleting the Restrictions key itself
         drop(_restr_guard);
-
-        // SAFETY: Delete Restrictions key from root if now empty.
+        // SAFETY: `root` is valid, `_restr_guard` closed `h_restr`, and `wide_sub` is NUL-terminated UTF-16.
         unsafe {
             RegDeleteKeyW(root, wide_sub.as_ptr());
         }
-
         Ok(())
     }
 

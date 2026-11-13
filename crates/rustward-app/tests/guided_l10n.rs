@@ -249,9 +249,9 @@ fn guided_session_full_cycle_with_real_identifiers() {
     assert!(early.message_tr.unwrap().contains("önce kontrol listesini"));
 
     // The administrator applies exactly the checklist; Windows blocks the
-    // Kingston (Code 1 after the retroactive removal).
+    // Kingston (Code 28 install failure under Device Install Restrictions).
     r.set_policy(applied());
-    r.kingston(Some(1));
+    r.kingston(Some(28));
     let v = r
         .session(
             Request::VerifyEnforcementApplied {

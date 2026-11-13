@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 use rustward_core::catalog::BrandEntry;
 use rustward_core::classify::DeviceCategory;
 use rustward_core::evaluate::{Verdict, evaluate_snapshot};
+use rustward_core::policy::PolicyEnforcementMode;
 use rustward_core::policy_edit::{BulkManufacturerAction, PolicyEdit, apply_edit};
 use rustward_enforcement::compound_policy::{
-    CompoundPolicyPlanView, ConfiguredIntention, DeviceOutcomeStatus, compile_compound_policy,
+    AuthoritativePolicyStatus, CompoundPolicyPlanView, ConfiguredIntention, DeviceOutcomeStatus,
+    IdentityCoverage, WindowsPolicyStatus, compile_compound_policy,
 };
 use rustward_ipc::messages::{
     AboutInfoView, AccessLevel, AppUserView, AuditChainVerificationView, AuditPageView,
@@ -66,16 +68,31 @@ pub(crate) fn compute_dashboard_protection(
 
     let pending_policy_apply = match (compound_plan, approved.as_ref()) {
         (Some(plan), Some(app)) => {
-            app.deny_ids != plan.compiled.deny_hardware_ids
+            app.enforcement_mode != plan.compiled.enforcement_mode
+                || app.deny_ids != plan.compiled.deny_hardware_ids
                 || app.allow_ids != plan.compiled.allow_hardware_ids
+                || app.allow_instance_ids != plan.compiled.allow_instance_ids
+                || app.deny_instance_ids != plan.compiled.deny_instance_ids
+                || app.deny_device_classes != plan.compiled.deny_device_classes
                 || !plan.diff.is_synchronized
         }
-        (Some(plan), None) => !plan.compiled.deny_hardware_ids.is_empty() && !plan.is_applied,
+        (Some(plan), None) => {
+            let has_desired = !plan.compiled.deny_hardware_ids.is_empty()
+                || !plan.compiled.allow_hardware_ids.is_empty()
+                || !plan.compiled.deny_instance_ids.is_empty()
+                || !plan.compiled.deny_device_classes.is_empty();
+            has_desired && !plan.is_applied
+        }
         _ => false,
     };
 
-    let has_active_gpo_denies = compound_plan
-        .is_some_and(|p| p.observed.raw_gpo_present && !p.observed.active_denies.is_empty());
+    let has_active_gpo_rules = compound_plan.is_some_and(|p| {
+        p.observed.raw_gpo_present
+            && (!p.observed.active_denies.is_empty()
+                || !p.observed.active_deny_classes.is_empty()
+                || !p.observed.active_deny_instances.is_empty()
+                || !p.observed.active_allows.is_empty())
+    });
     let plan_synchronized = compound_plan.is_some_and(|p| p.diff.is_synchronized);
     let any_conflict_or_unblocked_deny = compound_plan.is_some_and(|p| {
         p.manufacturers.iter().any(|m| {
@@ -87,7 +104,7 @@ pub(crate) fn compute_dashboard_protection(
         }) || p
             .manufacturers
             .iter()
-            .any(|m| m.windows_policy == rustward_enforcement::compound_policy::WindowsPolicyStatus::Conflict)
+            .any(|m| m.windows_policy == WindowsPolicyStatus::Conflict)
     });
 
     let real_denials_observed = windows_protection.denied_now > 0
@@ -98,18 +115,20 @@ pub(crate) fn compute_dashboard_protection(
 
     let is_live = service.is_live_windows();
     let denied_id_count = compound_plan.map_or(0, |p| p.observed.active_denies.len());
+    let default_deny_active = compound_plan
+        .is_some_and(|p| p.enforcement_mode == PolicyEnforcementMode::DefaultDeny);
     let _ = v;
 
     let (protection_category, protection_detail_tr, protection_detail_en, protection_verified, not_validated_banner) =
-        if (real_denials_observed || has_active_gpo_denies) && any_conflict_or_unblocked_deny
+        if (real_denials_observed || has_active_gpo_rules) && any_conflict_or_unblocked_deny
         {
             (
                 "protection_partial".to_owned(),
                 format!(
-                    "Windows Grup İlkesi etkin ({denied_id_count} kural), ancak bağlı bazı reddedilen USB aygıtları için yeniden bağlama veya çakışma giderme gerekiyor."
+                    "Windows Grup İlkesi etkin ({denied_id_count} donanım kuralı), ancak bağlı bazı reddedilen USB aygıtları için yeniden bağlama veya çakışma giderme gerekiyor."
                 ),
                 format!(
-                    "Windows Group Policy is active ({denied_id_count} rules), though some connected denied USB devices need reconnection or conflict resolution."
+                    "Windows Group Policy is active ({denied_id_count} hardware rules), though some connected denied USB devices need reconnection or conflict resolution."
                 ),
                 windows_protection.denied_now > 0,
                 None,
@@ -128,19 +147,29 @@ pub(crate) fn compute_dashboard_protection(
                 true,
                 None,
             )
-        } else if has_active_gpo_denies && plan_synchronized {
+        } else if has_active_gpo_rules && plan_synchronized {
+            let mode_label_tr = if default_deny_active {
+                "Varsayılan Ret (Allowlist) Windows Grup İlkesi etkin ve güncel"
+            } else {
+                "Windows Grup İlkesi uygulandı ve güncel"
+            };
+            let mode_label_en = if default_deny_active {
+                "Default-Deny (Allowlist) Windows Group Policy is active and synchronized"
+            } else {
+                "Windows Group Policy is applied and synchronized"
+            };
             (
                 "policy_applied_no_target".to_owned(),
                 format!(
-                    "Windows Grup İlkesi uygulandı ve güncel ({denied_id_count} donanım kimliği engelli); şu anda bağlı engelli USB depolama aygıtı yok."
+                    "{mode_label_tr} ({denied_id_count} engel kimliği); şu anda bağlı engelli USB depolama aygıtı yok."
                 ),
                 format!(
-                    "Windows Group Policy is applied and synchronized ({denied_id_count} hardware IDs blocked); no denied USB storage device is currently attached."
+                    "{mode_label_en} ({denied_id_count} deny IDs); no denied USB storage device is currently attached."
                 ),
                 true,
                 None,
             )
-        } else if has_active_gpo_denies {
+        } else if has_active_gpo_rules {
             (
                 "protection_partial".to_owned(),
                 "Windows Grup İlkesi etkin, ancak bekleyen yerel değişiklikler henüz Windows'a uygulanmadı.".to_owned(),
@@ -800,6 +829,7 @@ impl AppService {
     pub(crate) fn preview_bulk_manufacturers(
         &self,
         action: BulkManufacturerAction,
+        selected_brand_ids: &[String],
     ) -> Result<BulkManufacturerPreviewView, IpcError> {
         let g = self.lock()?;
         let v = Self::validated(&g.store)?;
@@ -814,36 +844,62 @@ impl AppService {
         let mut manufacturers_changing = 0u32;
         let mut preserved_custom_identifiers_count = 0u32;
 
-        for b in brands {
-            if brand_has_custom_identifier(b) {
-                preserved_custom_identifiers_count = preserved_custom_identifiers_count.saturating_add(1);
+        let edit = if action == BulkManufacturerAction::DefaultDenySelected
+            && !selected_brand_ids.is_empty()
+        {
+            PolicyEdit::ApplyAllowlistSelection {
+                brand_ids: selected_brand_ids.to_vec(),
             }
-            let is_allowed = p.allowed_brands.iter().any(|r| r.brand_id == b.id && r.enabled);
-            let is_denied = p.denied_brands.iter().any(|r| r.brand_id == b.id && r.enabled);
-            if is_denied {
-                currently_denied = currently_denied.saturating_add(1);
-                if action != BulkManufacturerAction::ExplicitDenyAll {
-                    manufacturers_changing = manufacturers_changing.saturating_add(1);
-                }
-            } else if is_allowed {
-                currently_allowed = currently_allowed.saturating_add(1);
-                if action != BulkManufacturerAction::AllowAll {
-                    manufacturers_changing = manufacturers_changing.saturating_add(1);
-                }
-            } else {
-                currently_unconfigured = currently_unconfigured.saturating_add(1);
-                if action != BulkManufacturerAction::UnconfiguredAll {
-                    manufacturers_changing = manufacturers_changing.saturating_add(1);
-                }
-            }
-        }
+        } else {
+            PolicyEdit::BulkManufacturers { action }
+        };
 
-        let next_state = match apply_edit(&v.state, &PolicyEdit::BulkManufacturers { action }) {
+        let next_state = match apply_edit(&v.state, &edit) {
             Ok(out) => out.state,
             Err(rustward_core::policy_edit::EditError::NoChange) => v.state.clone(),
             Err(e) => return Err(edit_err(e)),
         };
         let next_validated = next_state.validate().map_err(edit_err)?;
+        let next_p = next_validated.policy.policy();
+        let mode_changing = p.enforcement_mode != next_p.enforcement_mode;
+
+        for b in brands {
+            if brand_has_custom_identifier(b) {
+                preserved_custom_identifiers_count =
+                    preserved_custom_identifiers_count.saturating_add(1);
+            }
+            let is_allowed = p
+                .allowed_brands
+                .iter()
+                .any(|r| r.brand_id == b.id && r.enabled);
+            let is_denied = p
+                .denied_brands
+                .iter()
+                .any(|r| r.brand_id == b.id && r.enabled);
+            if is_denied {
+                currently_denied = currently_denied.saturating_add(1);
+            } else if is_allowed {
+                currently_allowed = currently_allowed.saturating_add(1);
+            } else {
+                currently_unconfigured = currently_unconfigured.saturating_add(1);
+            }
+
+            let next_allowed = next_p
+                .allowed_brands
+                .iter()
+                .any(|r| r.brand_id == b.id && r.enabled);
+            let next_denied = next_p
+                .denied_brands
+                .iter()
+                .any(|r| r.brand_id == b.id && r.enabled);
+            if is_allowed != next_allowed
+                || is_denied != next_denied
+                || (mode_changing && !next_allowed)
+            {
+                manufacturers_changing = manufacturers_changing.saturating_add(1);
+            }
+        }
+
         let next_plan = compile_compound_policy(
             &next_validated.policy,
             &next_validated.catalog,
@@ -873,10 +929,63 @@ impl AppService {
             }
         }
 
+        let mut affected_set = BTreeSet::new();
+        for id in next_plan
+            .compiled
+            .deny_hardware_ids
+            .iter()
+            .chain(next_plan.compiled.allow_hardware_ids.iter())
+            .chain(next_plan.compiled.deny_instance_ids.iter())
+        {
+            affected_set.insert(id.clone());
+        }
+
+        let mut unverified_selected_brands = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut warnings_tr = Vec::new();
+        let mut warnings_en = Vec::new();
+
+        for m in &next_plan.manufacturers {
+            if m.windows_policy == WindowsPolicyStatus::Conflict {
+                conflicts.push(format!(
+                    "{}: {}",
+                    m.display_name,
+                    m.notes.as_deref().unwrap_or("allow/deny overlap")
+                ));
+            }
+            if m.configured_intention == ConfiguredIntention::Allowed
+                && (m.identity_coverage != IdentityCoverage::Verified || m.hardware_ids.is_empty())
+            {
+                unverified_selected_brands.push(m.display_name.clone());
+            }
+        }
+
+        if !unverified_selected_brands.is_empty() {
+            warnings_tr.push(format!(
+                "Seçili izinli üreticiler henüz donanım üzerinde doğrulanmadı (allowlist'e otomatik eklenmez): {}.",
+                unverified_selected_brands.join(", ")
+            ));
+            warnings_en.push(format!(
+                "Selected allowed manufacturers are unverified (not auto-promoted to allowlist): {}.",
+                unverified_selected_brands.join(", ")
+            ));
+        }
+        if !conflicts.is_empty() {
+            warnings_tr.push(format!(
+                "Çakışan donanım kimlikleri tespit edildi: {}.",
+                conflicts.join("; ")
+            ));
+            warnings_en.push(format!(
+                "Conflicting hardware IDs detected: {}.",
+                conflicts.join("; ")
+            ));
+        }
+
         let overrides = p.denied_devices.len().saturating_add(p.allowed_devices.len());
         Ok(BulkManufacturerPreviewView {
             action,
             current_policy_version: v.version,
+            enforcement_mode_after: next_plan.enforcement_mode,
             total_manufacturers,
             currently_allowed,
             currently_denied,
@@ -891,12 +1000,129 @@ impl AppService {
                 .unwrap_or(u32::MAX),
             preserved_custom_identifiers_count,
             preserved_device_overrides_count: u32::try_from(overrides).unwrap_or(u32::MAX),
+            affected_hardware_ids: affected_set.into_iter().collect(),
+            unverified_selected_brands,
+            conflicts,
+            warnings_tr,
+            warnings_en,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn finish_windows_policy_sync(
+        &self,
+        action: BulkManufacturerAction,
+        total_manufacturers: u32,
+        manufacturers_updated: u32,
+        policy_version: u64,
+        apply_to_windows: bool,
+        retroactive: bool,
+        identity: &ClientIdentity,
+        actor_name: &str,
+    ) -> Result<BulkManufacturerApplyResultView, IpcError> {
+        let mut warnings_tr = Vec::new();
+        let mut warnings_en = Vec::new();
+
+        if !apply_to_windows {
+            let plan = self.get_compound_policy_plan().ok();
+            let status = plan
+                .as_ref()
+                .map_or(AuthoritativePolicyStatus::PendingChanges, |p| p.status);
+            warnings_tr.push(
+                "Üretici kuralları taslak olarak güncellendi; Windows Grup İlkesi henüz güncellenmedi ('Windows'a Uygula' gerekir).".into(),
+            );
+            warnings_en.push(
+                "Manufacturer rules saved to local policy; Windows Group Policy is not updated until 'Apply to Windows'.".into(),
+            );
+            return Ok(BulkManufacturerApplyResultView {
+                action,
+                policy_version,
+                total_manufacturers,
+                manufacturers_updated,
+                applied_to_windows: false,
+                status,
+                rollback_performed: false,
+                error_detail: None,
+                windows_plan: plan,
+                windows_apply_result: None,
+                warnings_tr,
+                warnings_en,
+            });
+        }
+
+        match self.apply_compound_policy_transaction(
+            retroactive,
+            policy_version,
+            identity,
+            Some(actor_name),
+        ) {
+            Ok(plan) => {
+                let catalog_version = {
+                    let g = self.lock()?;
+                    Self::validated(&g.store)
+                        .map(|v| v.catalog.catalog().catalog_version.clone())
+                        .unwrap_or_default()
+                };
+                let summary = "Compound Windows Group Policy applied and verified.".to_owned();
+                let mutation = MutationView {
+                    policy_version,
+                    catalog_version,
+                    summary: summary.clone(),
+                    summary_tr: l10n::text(&summary),
+                    warnings: Vec::new(),
+                    warnings_tr: Vec::new(),
+                };
+                let status = plan.status;
+                Ok(BulkManufacturerApplyResultView {
+                    action,
+                    policy_version,
+                    total_manufacturers,
+                    manufacturers_updated,
+                    applied_to_windows: true,
+                    status,
+                    rollback_performed: false,
+                    error_detail: None,
+                    windows_plan: Some(plan),
+                    windows_apply_result: Some(mutation),
+                    warnings_tr,
+                    warnings_en,
+                })
+            }
+            Err((err, rollback_performed)) => {
+                let status = if rollback_performed {
+                    AuthoritativePolicyStatus::Error
+                } else {
+                    AuthoritativePolicyStatus::RollbackRequired
+                };
+                warnings_tr.push(if rollback_performed {
+                    format!("Windows Grup İlkesi yazma/doğrulama başarısız oldu; önceki ilke otomatik geri alındı: {}", err.message)
+                } else {
+                    format!("Windows Grup İlkesi başarısız oldu ve geri dönüş doğrulanamadı: {}", err.message)
+                });
+                warnings_en.push(err.message.clone());
+                Ok(BulkManufacturerApplyResultView {
+                    action,
+                    policy_version,
+                    total_manufacturers,
+                    manufacturers_updated,
+                    applied_to_windows: false,
+                    status,
+                    rollback_performed,
+                    error_detail: Some(err.message),
+                    windows_plan: self.get_compound_policy_plan().ok(),
+                    windows_apply_result: None,
+                    warnings_tr,
+                    warnings_en,
+                })
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_bulk_manufacturers(
         &self,
         action: BulkManufacturerAction,
+        selected_brand_ids: &[String],
         apply_to_windows: bool,
         retroactive: bool,
         expected_policy_version: u64,
@@ -909,17 +1135,25 @@ impl AppService {
                 "administrator rights (elevated) are required for this operation",
             ));
         }
-        let preview = self.preview_bulk_manufacturers(action)?;
+        let preview = self.preview_bulk_manufacturers(action, selected_brand_ids)?;
         let actor_name = actor_override
             .map(str::to_owned)
             .unwrap_or_else(|| identity.actor());
-        let mut warnings_tr = Vec::new();
-        let mut warnings_en = Vec::new();
         let mut new_version = preview.current_policy_version;
         let mut changed = false;
 
+        let edit = if action == BulkManufacturerAction::DefaultDenySelected
+            && !selected_brand_ids.is_empty()
+        {
+            PolicyEdit::ApplyAllowlistSelection {
+                brand_ids: selected_brand_ids.to_vec(),
+            }
+        } else {
+            PolicyEdit::BulkManufacturers { action }
+        };
+
         match self.apply_edit_with_actor(
-            &PolicyEdit::BulkManufacturers { action },
+            &edit,
             expected_policy_version,
             identity,
             Some(&actor_name),
@@ -935,51 +1169,199 @@ impl AppService {
             Err(e) => return Err(e),
         }
 
-        let (windows_plan, windows_apply_result) = if apply_to_windows {
-            let plan =
-                self.apply_compound_policy_direct(retroactive, new_version, identity, Some(&actor_name))?;
-            let catalog_version = {
-                let g = self.lock()?;
-                Self::validated(&g.store)
-                    .map(|v| v.catalog.catalog().catalog_version.clone())
-                    .unwrap_or_default()
-            };
-            let summary = "Compound Windows Group Policy applied and verified.".to_owned();
-            let mutation = MutationView {
-                policy_version: new_version,
-                catalog_version,
-                summary: summary.clone(),
-                summary_tr: l10n::text(&summary),
-                warnings: Vec::new(),
-                warnings_tr: Vec::new(),
-            };
-            (Some(plan), Some(mutation))
+        let updated = if changed {
+            preview.manufacturers_changing
         } else {
-            let plan = self.get_compound_policy_plan().ok();
-            warnings_tr.push(
-                "Üretici kuralları taslak olarak güncellendi; Windows Grup İlkesi henüz güncellenmedi ('Windows'a Uygula' gerekir).".into(),
-            );
-            warnings_en.push(
-                "Manufacturer rules saved to local policy; Windows Group Policy is not updated until 'Apply to Windows'.".into(),
-            );
-            (plan, None)
+            0
         };
-
-        Ok(BulkManufacturerApplyResultView {
+        self.finish_windows_policy_sync(
             action,
-            policy_version: new_version,
-            total_manufacturers: preview.total_manufacturers,
-            manufacturers_updated: if changed {
-                preview.manufacturers_changing
-            } else {
-                0
+            preview.total_manufacturers,
+            updated,
+            new_version,
+            apply_to_windows,
+            retroactive,
+            identity,
+            &actor_name,
+        )
+    }
+
+    pub(crate) fn set_enforcement_mode_cmd(
+        &self,
+        mode: PolicyEnforcementMode,
+        apply_to_windows: bool,
+        retroactive: bool,
+        expected_policy_version: u64,
+        identity: &ClientIdentity,
+        actor_override: Option<&str>,
+    ) -> Result<BulkManufacturerApplyResultView, IpcError> {
+        if !identity.is_administrator {
+            return Err(IpcError::new(
+                ErrorCode::Unauthorized,
+                "administrator rights (elevated) are required for this operation",
+            ));
+        }
+        let action = match mode {
+            PolicyEnforcementMode::DefaultDeny => BulkManufacturerAction::BlockUnknownDevices,
+            PolicyEnforcementMode::DefaultAllow => BulkManufacturerAction::UnconfiguredAll,
+        };
+        let (total_manufacturers, mut new_version) = {
+            let g = self.lock()?;
+            let v = Self::validated(&g.store)?;
+            (
+                u32::try_from(v.catalog.catalog().brands.len()).unwrap_or(u32::MAX),
+                v.version,
+            )
+        };
+        let actor_name = actor_override
+            .map(str::to_owned)
+            .unwrap_or_else(|| identity.actor());
+        let mut changed = false;
+
+        match self.apply_edit_with_actor(
+            &PolicyEdit::SetEnforcementMode { mode },
+            expected_policy_version,
+            identity,
+            Some(&actor_name),
+        ) {
+            Ok(ResponseBody::Mutation(m)) => {
+                new_version = m.policy_version;
+                changed = true;
+            }
+            Ok(_) => {}
+            Err(e) if e.message == "the edit does not change anything" => {}
+            Err(e) => return Err(e),
+        }
+
+        self.finish_windows_policy_sync(
+            action,
+            total_manufacturers,
+            if changed { total_manufacturers } else { 0 },
+            new_version,
+            apply_to_windows,
+            retroactive,
+            identity,
+            &actor_name,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_allowlist_selection_cmd(
+        &self,
+        allowed_brand_ids: &[String],
+        default_deny_mode: bool,
+        apply_to_windows: bool,
+        retroactive: bool,
+        expected_policy_version: u64,
+        identity: &ClientIdentity,
+        actor_override: Option<&str>,
+    ) -> Result<BulkManufacturerApplyResultView, IpcError> {
+        if !identity.is_administrator {
+            return Err(IpcError::new(
+                ErrorCode::Unauthorized,
+                "administrator rights (elevated) are required for this operation",
+            ));
+        }
+        let target_mode = if default_deny_mode {
+            PolicyEnforcementMode::DefaultDeny
+        } else {
+            PolicyEnforcementMode::DefaultAllow
+        };
+        let action = if default_deny_mode {
+            BulkManufacturerAction::DefaultDenySelected
+        } else {
+            BulkManufacturerAction::AllowAll
+        };
+        let (total_manufacturers, mut new_version, current_mode) = {
+            let g = self.lock()?;
+            let v = Self::validated(&g.store)?;
+            (
+                u32::try_from(v.catalog.catalog().brands.len()).unwrap_or(u32::MAX),
+                v.version,
+                v.policy.policy().enforcement_mode,
+            )
+        };
+        let actor_name = actor_override
+            .map(str::to_owned)
+            .unwrap_or_else(|| identity.actor());
+        let mut changed = false;
+
+        match self.apply_edit_with_actor(
+            &PolicyEdit::ApplyAllowlistSelection {
+                brand_ids: allowed_brand_ids.to_vec(),
             },
-            applied_to_windows: apply_to_windows,
-            windows_plan,
-            windows_apply_result,
-            warnings_tr,
-            warnings_en,
-        })
+            expected_policy_version,
+            identity,
+            Some(&actor_name),
+        ) {
+            Ok(ResponseBody::Mutation(m)) => {
+                new_version = m.policy_version;
+                changed = true;
+            }
+            Ok(_) => {}
+            Err(e) if e.message == "the edit does not change anything" => {}
+            Err(e) => return Err(e),
+        }
+
+        if current_mode != target_mode {
+            match self.apply_edit_with_actor(
+                &PolicyEdit::SetEnforcementMode { mode: target_mode },
+                new_version,
+                identity,
+                Some(&actor_name),
+            ) {
+                Ok(ResponseBody::Mutation(m)) => {
+                    new_version = m.policy_version;
+                    changed = true;
+                }
+                Ok(_) => {}
+                Err(e) if e.message == "the edit does not change anything" => {}
+                Err(e) => return Err(e),
+            }
+        }
+
+        self.finish_windows_policy_sync(
+            action,
+            total_manufacturers,
+            u32::try_from(allowed_brand_ids.len())
+                .unwrap_or(u32::MAX)
+                .max(u32::from(changed)),
+            new_version,
+            apply_to_windows,
+            retroactive,
+            identity,
+            &actor_name,
+        )
+    }
+
+    pub(crate) fn verify_brand_hardware_id_cmd(
+        &self,
+        brand_id: &str,
+        hardware_id: &str,
+        source: &str,
+        identity: &ClientIdentity,
+        actor_override: Option<&str>,
+    ) -> Result<ResponseBody, IpcError> {
+        if !identity.is_administrator {
+            return Err(IpcError::new(
+                ErrorCode::Unauthorized,
+                "administrator rights (elevated) are required for this operation",
+            ));
+        }
+        let version = {
+            let g = self.lock()?;
+            Self::validated(&g.store)?.version
+        };
+        self.apply_edit_with_actor(
+            &PolicyEdit::VerifyBrandHardwareId {
+                brand_id: brand_id.to_owned(),
+                hardware_id: hardware_id.to_owned(),
+                source: source.to_owned(),
+            },
+            version,
+            identity,
+            actor_override,
+        )
     }
 
     pub(crate) fn get_notification_feed(
@@ -1042,7 +1424,21 @@ impl AppService {
                 .unwrap_or("USB depolama aygıtı");
             let dev_key = e.device_key.as_deref().unwrap_or("unknown");
 
-            if e.kind == crate::observation::KIND_DENIAL_OBSERVED && settings.notify_on_blocked {
+            let problem_code = e
+                .details
+                .get("pnp_problem_code")
+                .or_else(|| e.details.get("problem_code"))
+                .and_then(serde_json::Value::as_u64);
+            let setupapi_verified = e
+                .details
+                .get("setupapi_verified")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+
+            if e.kind == crate::observation::KIND_DENIAL_OBSERVED
+                && settings.notify_on_blocked
+                && problem_code == Some(28)
+            {
                 let dedup_key = format!("blocked_verified:{dev_key}:{}", meta.policy_revision.as_deref().unwrap_or("gpo"));
                 if !seen_dedup.insert(dedup_key.clone()) {
                     continue;
@@ -1051,6 +1447,24 @@ impl AppService {
                     .as_deref()
                     .map(|vp| format!(" ({vp})"))
                     .unwrap_or_default();
+                let body_tr = if setupapi_verified {
+                    format!(
+                        "{dev_label}{vid_suffix} aygıtının kurulumu Windows Grup İlkesi ile engellendi (PnP Kod 28 ve SetupAPI 0xE0000248 doğrulandı)."
+                    )
+                } else {
+                    format!(
+                        "{dev_label}{vid_suffix} aygıtının kurulumu Windows Grup İlkesi ile engellendi (PnP Kod 28 doğrulandı)."
+                    )
+                };
+                let body_en = if setupapi_verified {
+                    format!(
+                        "Installation of {dev_label}{vid_suffix} was blocked by Windows Group Policy (PnP Code 28 and SetupAPI 0xE0000248 verified)."
+                    )
+                } else {
+                    format!(
+                        "Installation of {dev_label}{vid_suffix} was blocked by Windows Group Policy (PnP Code 28 verified)."
+                    )
+                };
                 items.push(NotificationItemView {
                     event_id: e.id,
                     utc_ms: e.utc_ms,
@@ -1058,12 +1472,8 @@ impl AppService {
                     dedup_key,
                     title_tr: "RustWard — USB Engellendi".into(),
                     title_en: "RustWard — USB Blocked".into(),
-                    body_tr: format!(
-                        "{dev_label}{vid_suffix} aygıtının kurulumu Windows Grup İlkesi ile engellendi (PnP Kod 28 doğrulandı)."
-                    ),
-                    body_en: format!(
-                        "Installation of {dev_label}{vid_suffix} was blocked by Windows Group Policy (PnP Code 28 verified)."
-                    ),
+                    body_tr,
+                    body_en,
                     manufacturer_name,
                     device_name,
                     vid_pid,

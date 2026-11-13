@@ -19,7 +19,7 @@ mod observation;
 mod policy_source;
 mod v11;
 
-pub use guided::GpoBackend;
+pub use guided::{GpoBackend, GpoCompoundSpec};
 pub(crate) use rustward_enforcement::NOT_VALIDATED_BANNER_TR;
 
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,7 @@ use rustward_core::policy_edit::{
     EditError, PolicyEdit, PolicyState, apply_edit, combined_warnings,
 };
 use rustward_core::report::utc_date;
+use rustward_enforcement::compound_policy::{AuthoritativePolicyStatus, compile_compound_policy};
 use rustward_enforcement::{
     DeviceInstallRestrictionProvider, EnforcementProvider, EnvironmentFacts, PlanInputs,
 };
@@ -383,15 +384,35 @@ fn row_from(
 }
 
 fn device_view(r: &DeviceRow) -> DeviceView {
-    device_view_with_evidence(r, None, None)
+    device_view_with_evidence(r, None, None, None)
+}
+
+fn live_device_map(g: &Inner) -> HashMap<String, &DeviceRecord> {
+    let Some(snap) = g.last.as_ref() else {
+        return HashMap::new();
+    };
+    snap.devices
+        .iter()
+        .map(|d| (device_key(&d.instance_id), d))
+        .collect()
 }
 
 fn device_view_with_evidence(
     r: &DeviceRow,
     policy: Option<&rustward_core::policy::ValidatedPolicy>,
     verified_denied_keys: Option<&HashSet<String>>,
+    live: Option<&HashMap<String, &DeviceRecord>>,
 ) -> DeviceView {
+    let live_rec = live.and_then(|m| m.get(&r.device_key).copied());
     let override_status = policy.and_then(|p| {
+        if let Some(rec) = live_rec {
+            if rec.hardware_ids.iter().any(|h| p.device_denied(h)) {
+                return Some("denied".to_string());
+            }
+            if rec.hardware_ids.iter().any(|h| p.device_allowed(h)) {
+                return Some("allowed".to_string());
+            }
+        }
         let hw = r.vendor_level_id.as_deref().unwrap_or(&r.display_id);
         if p.device_denied(hw) {
             Some("denied".to_string())
@@ -425,6 +446,17 @@ fn device_view_with_evidence(
         enforcement_state: r.enforcement_state.clone(),
         enforcement_verified,
         device_override: override_status,
+        hardware_ids: live_rec.map_or_else(Vec::new, |rec| rec.hardware_ids.clone()),
+        compatible_ids: live_rec.map_or_else(Vec::new, |rec| rec.compatible_ids.clone()),
+        container_id: live_rec.and_then(|rec| rec.container_id.clone()),
+        bus_type: live_rec.and_then(|rec| rec.bus_type.clone()),
+        pdo_name: live_rec.and_then(|rec| rec.pdo_name.clone()),
+        location_paths: live_rec.map_or_else(Vec::new, |rec| rec.location_paths.clone()),
+        disk_number: live_rec.and_then(|rec| rec.disk_number),
+        volume_paths: live_rec.map_or_else(Vec::new, |rec| rec.volume_paths.clone()),
+        drive_letters: live_rec.map_or_else(Vec::new, |rec| rec.drive_letters.clone()),
+        is_system_disk: live_rec.and_then(|rec| rec.is_system_disk),
+        problem_code: live_rec.and_then(|rec| rec.problem_code),
     }
 }
 
@@ -1812,13 +1844,36 @@ impl AppService {
             .collect()
     }
 
-    fn manufacturers(v: &Validated) -> ManufacturersView {
+    fn manufacturers(
+        g: &Inner,
+        v: &Validated,
+        captured: &Result<rustward_enforcement::policy_inspect::CapturedPolicy, String>,
+    ) -> ManufacturersView {
         let names = Self::names_from(v);
         let warnings: Vec<String> = combined_warnings(&v.catalog, &v.policy)
             .into_iter()
             .map(|(_, detail)| detail)
             .collect();
         let warnings_tr = Self::warnings_tr(v, &names);
+        let snap = g.last.as_ref();
+        let snap_devices: &[DeviceRecord] = snap.map_or(&[], |s| s.devices.as_slice());
+        let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
+        let prev_retro = g
+            .store
+            .approved_policy()
+            .ok()
+            .flatten()
+            .is_none_or(|a| a.retroactive);
+        let plan = compile_compound_policy(&v.policy, &v.catalog, snap_devices, snapshot_ref, prev_retro);
+        let candidates_by_brand: HashMap<
+            String,
+            Vec<rustward_enforcement::compound_policy::CandidateIdentifierView>,
+        > = plan
+            .manufacturers
+            .iter()
+            .map(|m| (m.brand_id.clone(), m.candidate_identifiers.clone()))
+            .collect();
+
         let manufacturers = v
             .state
             .catalog
@@ -1855,6 +1910,8 @@ impl AppService {
                                         vendor_level_hardware_id(*ns, "Disk", &i.value).ok()
                                     })
                                     .collect()
+                            } else if i.kind == IdentifierKind::HardwareId {
+                                vec![i.value.clone()]
                             } else {
                                 Vec::new()
                             },
@@ -1876,14 +1933,25 @@ impl AppService {
                         .filter(|(w, _)| w.contains(&quoted))
                         .map(|(_, t)| t.clone())
                         .collect(),
+                    candidate_identifiers: candidates_by_brand
+                        .get(&b.id)
+                        .cloned()
+                        .unwrap_or_default(),
                 }
             })
             .collect();
+        let authoritative_status = if captured.is_err() && plan.status == AuthoritativePolicyStatus::NotConfigured {
+            AuthoritativePolicyStatus::Error
+        } else {
+            plan.status
+        };
         ManufacturersView {
             workstation_id: v.state.policy.workstation_id.clone(),
             policy_version: v.version,
             catalog_version: v.state.catalog.catalog_version.clone(),
             mode: json_code(&serde_json::json!({ "m": v.state.policy.mode }), "m"),
+            enforcement_mode: v.state.policy.enforcement_mode,
+            authoritative_status,
             manufacturers,
             warnings,
             warnings_tr,
@@ -1975,6 +2043,7 @@ impl AppService {
             validated.as_ref(),
         );
         let policy_ref = validated.as_ref().map(|v| &v.policy);
+        let live_map = live_device_map(g);
         Ok(DashboardView {
             enforcement_state: state.code().into(),
             enforcement_label_tr: state.label_tr().into(),
@@ -1997,7 +2066,14 @@ impl AppService {
             recent_denied: denied
                 .into_iter()
                 .take(5)
-                .map(|d| device_view_with_evidence(d, policy_ref, Some(&verified_denied_keys)))
+                .map(|d| {
+                    device_view_with_evidence(
+                        d,
+                        policy_ref,
+                        Some(&verified_denied_keys),
+                        Some(&live_map),
+                    )
+                })
                 .collect(),
             recent_events: events.into_iter().map(|e| event_view(e, &names)).collect(),
             windows_protection,
@@ -2478,17 +2554,22 @@ impl Handler for AppService {
             Request::VerifyExitAuthorization { username, password } => Ok(
                 ResponseBody::ExitAuthorized(self.verify_exit_authorization(username, password)?),
             ),
-            Request::PreviewBulkManufacturers { action } => Ok(ResponseBody::BulkPreview(
-                self.preview_bulk_manufacturers(*action)?,
+            Request::PreviewBulkManufacturers {
+                action,
+                selected_brand_ids,
+            } => Ok(ResponseBody::BulkPreview(
+                self.preview_bulk_manufacturers(*action, selected_brand_ids)?,
             )),
             Request::ApplyBulkManufacturers {
                 action,
+                selected_brand_ids,
                 apply_to_windows,
                 retroactive,
                 expected_policy_version,
             } => Ok(ResponseBody::BulkApplyResult(
                 self.apply_bulk_manufacturers(
                     *action,
+                    selected_brand_ids,
                     *apply_to_windows,
                     *retroactive,
                     *expected_policy_version,
@@ -2496,6 +2577,49 @@ impl Handler for AppService {
                     actor_override.as_deref(),
                 )?,
             )),
+            Request::SetEnforcementMode {
+                mode,
+                apply_to_windows,
+                retroactive,
+                expected_policy_version,
+            } => Ok(ResponseBody::BulkApplyResult(
+                self.set_enforcement_mode_cmd(
+                    *mode,
+                    *apply_to_windows,
+                    *retroactive,
+                    *expected_policy_version,
+                    identity,
+                    actor_override.as_deref(),
+                )?,
+            )),
+            Request::ApplyAllowlistSelection {
+                allowed_brand_ids,
+                default_deny_mode,
+                apply_to_windows,
+                retroactive,
+                expected_policy_version,
+            } => Ok(ResponseBody::BulkApplyResult(
+                self.apply_allowlist_selection_cmd(
+                    allowed_brand_ids,
+                    *default_deny_mode,
+                    *apply_to_windows,
+                    *retroactive,
+                    *expected_policy_version,
+                    identity,
+                    actor_override.as_deref(),
+                )?,
+            )),
+            Request::VerifyBrandHardwareId {
+                brand_id,
+                hardware_id,
+                source,
+            } => self.verify_brand_hardware_id_cmd(
+                brand_id,
+                hardware_id,
+                source,
+                identity,
+                actor_override.as_deref(),
+            ),
             Request::GetNotificationFeed { after_event_id } => Ok(ResponseBody::NotificationFeed(
                 self.get_notification_feed(*after_event_id)?,
             )),
@@ -2516,6 +2640,7 @@ impl Handler for AppService {
                 let g = self.lock()?;
                 let v = Self::validated(&g.store).ok();
                 let verified = self.verified_denied_keys(&g, &captured);
+                let live_map = live_device_map(&g);
                 let rows = g.store.list_devices(!include_absent).map_err(storage_err)?;
                 Ok(ResponseBody::Devices(
                     rows.iter()
@@ -2524,15 +2649,19 @@ impl Handler for AppService {
                                 r,
                                 v.as_ref().map(|x| &x.policy),
                                 Some(&verified),
+                                Some(&live_map),
                             )
                         })
                         .collect(),
                 ))
             }
             Request::ListManufacturers => {
+                let captured = self.capture_policy_unlocked();
                 let g = self.lock()?;
                 Ok(ResponseBody::Manufacturers(Self::manufacturers(
+                    &g,
                     &Self::validated(&g.store)?,
+                    &captured,
                 )))
             }
             Request::ExplainDevice { device_key } => {
@@ -2546,6 +2675,7 @@ impl Handler for AppService {
                 let g = self.lock()?;
                 let v = Self::validated(&g.store).ok();
                 let verified = self.verified_denied_keys(&g, &captured);
+                let live_map = live_device_map(&g);
                 let rows = g.store.list_devices(false).map_err(storage_err)?;
                 Ok(ResponseBody::Devices(
                     rows.iter()
@@ -2556,6 +2686,7 @@ impl Handler for AppService {
                                 r,
                                 v.as_ref().map(|x| &x.policy),
                                 Some(&verified),
+                                Some(&live_map),
                             )
                         })
                         .collect(),

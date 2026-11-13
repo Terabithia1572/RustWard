@@ -119,15 +119,23 @@ impl AppService {
                 _ => false,
             };
             let masked = mask_instance_id(&d.instance_id);
-            if policy_ok && d.evidence == EvidenceLevel::InstallDenied {
+            if policy_ok
+                && d.evidence == EvidenceLevel::InstallDenied
+                && d.problem_code == Some(28)
+            {
                 let (list, entry) = rule_of(&d);
-                // One event per denial episode: a reconnect that changes
-                // Code 1 into Code 28 is the same denial.
+                // One verified denial episode per Problem Code 28 + SetupAPI evidence.
+                // CM_PROB_NOT_CONFIGURED (1) is never promoted to a verified denial alert.
                 let same = active
                     && last_seen
                         .as_ref()
                         .is_some_and(|s| historical(s).rule_entry == entry);
                 if !same {
+                    let evidence_source = if d.setupapi_verified {
+                        "SetupAPI Problem Code 28 + setupapi.dev.log (0xE0000248) + HKLM DeviceInstall\\Restrictions"
+                    } else {
+                        "SetupAPI device problem code (Code 28) + HKLM DeviceInstall\\Restrictions (read-only)"
+                    };
                     g.store
                         .append_event(&NewEvent {
                             severity: Severity::Warning,
@@ -151,6 +159,9 @@ impl AppService {
                                 "transport": transport,
                                 "problem_code": d.problem_code,
                                 "pnp_problem_code": d.problem_code,
+                                "setupapi_verified": d.setupapi_verified,
+                                "setupapi_section_start": d.setupapi_section_start,
+                                "setupapi_error_detail": d.setupapi_error_detail,
                                 "effective_decision": "blocked",
                                 "enforcement_outcome": "windows_blocked_verified",
                                 "windows_user": windows_user,
@@ -160,7 +171,7 @@ impl AppService {
                                 "observed_ms": now,
                                 "verification_level": "install_denied",
                                 "read_write_tested": false,
-                                "evidence_source": "SetupAPI device problem code + HKLM DeviceInstall\\Restrictions (read-only)",
+                                "evidence_source": evidence_source,
                                 "applied_by": "windows_group_policy_not_rustward",
                             }),
                         })

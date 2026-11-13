@@ -2,24 +2,31 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   HardDrive,
+  Lock,
   Pencil,
   Plus,
   Shield,
   ShieldAlert,
   Trash2,
   Undo2,
+  Unlock,
 } from "lucide-react";
 import type {
   BrandIdentifier,
   BulkManufacturerAction,
+  BulkManufacturerApplyResultView,
   BulkManufacturerPreviewView,
   CompoundPolicyPlanView,
+  DeviceView,
   IdentifierKind,
   ManufacturerInput,
   ManufacturerPolicyView,
   ManufacturerView,
   ManufacturersView,
+  PolicyEnforcementMode,
   Verification,
 } from "../api/types";
 import {
@@ -298,7 +305,7 @@ function WindowsPolicyPlanSection({
         </div>
       }
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {activeCount > 0 && (
             <Button
               variant="danger"
@@ -454,7 +461,7 @@ function WindowsPolicyPlanSection({
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1 font-mono text-[11px]">
               {plan?.observed.active_denies.map((id) => (
-                <span key={id} className="rounded bg-amber-200/80 px-2 py-0.5 text-amber-950 dark:bg-amber-900 dark:text-amber-100">
+                <span key={id} className="break-all rounded bg-amber-200/80 px-2 py-0.5 text-amber-950 dark:bg-amber-900 dark:text-amber-100">
                   {id}
                 </span>
               ))}
@@ -551,6 +558,7 @@ function ManufacturerCard({
   m,
   mPlan,
   view,
+  connectedDevices = [],
   readOnly,
   onChanged,
   onEdit,
@@ -559,6 +567,7 @@ function ManufacturerCard({
   m: ManufacturerView;
   mPlan?: ManufacturerPolicyView | undefined;
   view: ManufacturersView;
+  connectedDevices?: DeviceView[];
   readOnly: boolean;
   onChanged: (msg: string) => void;
   onEdit: () => void;
@@ -567,10 +576,18 @@ function ManufacturerCard({
   const { t, tx, pick, pickList } = useI18n();
   const api = useApi();
   const action = useAction();
+  const [showCandidates, setShowCandidates] = useState(
+    m.id === "tubitak-sir-secure-flash" || m.id === "aselsan",
+  );
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [verifyHwid, setVerifyHwid] = useState("");
+  const [verifySource, setVerifySource] = useState("");
   const toggle = async (fn: () => Promise<{ summary: string; summary_tr?: string }>) => {
     const res = await action.run(fn);
     if (res) onChanged(pick(res.summary, res.summary_tr));
   };
+
+  const candidates = m.candidate_identifiers ?? [];
 
   const configuredIntention = mPlan?.configured_intention ?? (m.denied ? "explicit_deny" : m.allowed && m.enabled ? "allowed" : "disabled");
   const identityCoverage = mPlan?.identity_coverage ?? (m.identifiers.length === 0 ? "unknown" : m.enforceable ? "verified" : "partial");
@@ -715,11 +732,11 @@ function ManufacturerCard({
                   <Badge tone={i.enforceable ? "info" : "neutral"}>
                     {tx("manufacturers.kind", i.kind)} · {i.enforceable ? t("manufacturers.enforceable") : t("manufacturers.corroborating")}
                   </Badge>
-                  <code className="font-mono">{i.value}</code>
+                  <code className="break-all font-mono">{i.value}</code>
                   <span className="text-xs text-slate-500">{tx("manufacturers.verification", i.verification)}</span>
                   {i.vendor_level_ids.length > 0 && (
-                    <span className="text-xs text-slate-500">
-                      {t("manufacturers.matchRule")}: <code className="font-mono">{i.vendor_level_ids.join(" · ")}</code>
+                    <span className="text-xs text-slate-500 break-all">
+                      {t("manufacturers.matchRule")}: <code className="break-all font-mono">{i.vendor_level_ids.join(" · ")}</code>
                     </span>
                   )}
                 </li>
@@ -735,6 +752,132 @@ function ManufacturerCard({
               <span className="font-semibold">{t("manufacturers.outcome.driverRecoveryNeeded")}: </span>
               <span>{t("manufacturers.outcome.driverRecoveryDetail")}</span>
             </div>
+          </div>
+        )}
+
+        {/* Live Connected USB Telemetry */}
+        {connectedDevices.length > 0 && (
+          <div
+            className="rounded border border-cyan-200 bg-cyan-50/70 p-2.5 text-xs dark:border-cyan-900/60 dark:bg-cyan-950/30"
+            data-testid={`telemetry-${m.id}`}
+          >
+            <div className="mb-1 font-semibold text-cyan-900 dark:text-cyan-200">
+              {t("manufacturers.telemetry.title")} ({connectedDevices.length})
+            </div>
+            <ul className="space-y-1">
+              {connectedDevices.map((d) => (
+                <li key={d.device_key} className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    {d.friendly_name ?? d.product ?? d.display_id}
+                  </span>
+                  {d.drive_letters && d.drive_letters.length > 0 && (
+                    <Badge tone="info">
+                      {t("devices.driveLetters")}: {d.drive_letters.join(", ")}
+                    </Badge>
+                  )}
+                  {d.bus_type && (
+                    <Badge tone="neutral">
+                      {t("devices.busType")}: {d.bus_type}
+                    </Badge>
+                  )}
+                  {d.problem_code != null && d.problem_code !== 0 && (
+                    <Badge tone={d.problem_code === 28 ? "danger" : "warning"}>
+                      {t("devices.driver.problem", { code: d.problem_code })}
+                    </Badge>
+                  )}
+                  {d.hardware_ids && d.hardware_ids.length > 0 && (
+                    <code className="break-all font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                      {d.hardware_ids[0]}
+                    </code>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Candidate & Verified Identifiers (collapsible, preserves exact spacing/underscores) */}
+        {(candidates.length > 0 || !m.enforceable) && (
+          <div className="rounded border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-900/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-expanded={showCandidates}
+                onClick={() => setShowCandidates((s) => !s)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              >
+                {showCandidates ? (
+                  <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+                ) : (
+                  <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+                )}
+                <span>
+                  {showCandidates
+                    ? `${t("manufacturers.candidates.hide")} (${candidates.length})`
+                    : t("manufacturers.candidates.show", { count: candidates.length })}
+                </span>
+              </button>
+              <Button
+                disabled={readOnly}
+                onClick={() => {
+                  setVerifyHwid(candidates.find((c) => !c.generic_or_unusable && !c.promoted)?.value ?? "");
+                  setVerifySource("");
+                  setVerifyOpen(true);
+                }}
+              >
+                {t("manufacturers.candidates.verifyAction")}
+              </Button>
+            </div>
+            {showCandidates && (
+              <div className="mt-2 space-y-1.5" data-testid={`candidates-${m.id}`}>
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {t("manufacturers.candidates.title")}
+                </div>
+                {candidates.length === 0 ? (
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {t("manufacturers.candidates.empty")}
+                  </p>
+                ) : (
+                  <ul className="space-y-1">
+                    {candidates.map((c) => (
+                      <li
+                        key={`${c.category}-${c.value}`}
+                        className="flex flex-wrap items-start justify-between gap-1.5 rounded bg-white px-2 py-1 text-xs dark:bg-slate-950/60"
+                      >
+                        <code className="min-w-0 flex-1 break-all whitespace-pre-wrap font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                          {c.value}
+                        </code>
+                        <div className="flex flex-wrap items-center gap-1 shrink-0">
+                          <Badge
+                            tone={
+                              c.promoted
+                                ? "success"
+                                : c.generic_or_unusable
+                                  ? "neutral"
+                                  : "warning"
+                            }
+                          >
+                            {c.promoted
+                              ? t("manufacturers.candidates.promoted")
+                              : c.generic_or_unusable
+                                ? t("manufacturers.candidates.generic")
+                                : t("manufacturers.candidates.heldBack")}
+                          </Badge>
+                          {c.live_matched_instance_id && (
+                            <Badge tone="info">{t("manufacturers.candidates.liveMatched")}</Badge>
+                          )}
+                        </div>
+                        {c.note && (
+                          <div className="w-full text-[11px] text-slate-500 dark:text-slate-400">
+                            {c.note}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -758,6 +901,65 @@ function ManufacturerCard({
           </ul>
         )}
       </div>
+
+      {verifyOpen && (
+        <Dialog
+          open
+          title={t("manufacturers.candidates.verifyTitle")}
+          onClose={() => setVerifyOpen(false)}
+          footer={
+            <>
+              <Button onClick={() => setVerifyOpen(false)}>{t("common.cancel")}</Button>
+              <Button
+                variant="primary"
+                busy={action.busy}
+                disabled={!verifyHwid.trim() || !verifySource.trim()}
+                onClick={async () => {
+                  const res = await action.run(() =>
+                    api.verifyBrandHardwareId({
+                      brandId: m.id,
+                      hardwareId: verifyHwid,
+                      source: verifySource,
+                    }),
+                  );
+                  if (res) {
+                    setVerifyOpen(false);
+                    onChanged(pick(res.summary, res.summary_tr));
+                  }
+                }}
+              >
+                {t("manufacturers.candidates.verifySubmit")}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-sm">
+            <Field label={t("manufacturers.candidates.verifyHwid")}>
+              {(id) => (
+                <input
+                  id={id}
+                  className={`${inputClass} font-mono text-xs`}
+                  value={verifyHwid}
+                  onChange={(e) => setVerifyHwid(e.target.value)}
+                  placeholder="USB\VID_0951&PID_1666"
+                />
+              )}
+            </Field>
+            <Field label={t("manufacturers.candidates.verifySource")}>
+              {(id) => (
+                <input
+                  id={id}
+                  className={inputClass}
+                  value={verifySource}
+                  onChange={(e) => setVerifySource(e.target.value)}
+                  placeholder="Windows 10 VMware lab capture"
+                />
+              )}
+            </Field>
+            {action.error && <ErrorNotice error={action.error} />}
+          </div>
+        </Dialog>
+      )}
     </Card>
   );
 }
@@ -778,12 +980,14 @@ export function ManufacturersPage() {
   const [retroactiveChoice, setRetroactiveChoice] = useState<boolean | null>(null);
   const [bulkPreview, setBulkPreview] = useState<BulkManufacturerPreviewView | null>(null);
   const [bulkApplyWindows, setBulkApplyWindows] = useState(false);
-  const [filter, setFilter] = useState<"all" | "allowed" | "denied" | "configured" | "connected">("all");
+  const [lastApplyResult, setLastApplyResult] = useState<BulkManufacturerApplyResultView | null>(null);
+  const [filter, setFilter] = useState<"all" | "allowed" | "denied" | "configured" | "pending" | "connected">("all");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const pageSize = 12;
+  const pageSize = 20;
   const removeAction = useAction();
   const bulkAction = useAction();
+  const modeAction = useAction();
   const changed = (msg: string) => {
     setNotice(msg);
     setTick((n) => n + 1);
@@ -791,10 +995,24 @@ export function ManufacturersPage() {
   const v = r.data;
   const plan = compoundPlanRes.data ?? null;
   const retroactive = retroactiveChoice ?? plan?.observed.retroactive ?? true;
+  const enforcementMode: PolicyEnforcementMode =
+    v?.enforcement_mode ?? plan?.enforcement_mode ?? "default_allow";
+  const authoritativeStatus =
+    lastApplyResult?.status ?? v?.authoritative_status ?? plan?.status ?? "not_configured";
+
+  const selectedAllowedBrandIds = useMemo(
+    () => (v?.manufacturers ?? []).filter((m) => m.allowed && !m.denied).map((m) => m.id),
+    [v],
+  );
 
   const openBulkPreview = async (action: BulkManufacturerAction) => {
-    setBulkApplyWindows(false);
-    const prev = await bulkAction.run(() => api.previewBulkManufacturers(action));
+    setBulkApplyWindows(action === "default_deny_selected" || action === "block_unknown_devices");
+    const prev = await bulkAction.run(() =>
+      api.previewBulkManufacturers(
+        action,
+        action === "default_deny_selected" ? selectedAllowedBrandIds : [],
+      ),
+    );
     if (prev) setBulkPreview(prev);
   };
 
@@ -803,12 +1021,15 @@ export function ManufacturersPage() {
     const res = await bulkAction.run(() =>
       api.applyBulkManufacturers({
         action: bulkPreview.action,
+        selectedBrandIds:
+          bulkPreview.action === "default_deny_selected" ? selectedAllowedBrandIds : [],
         applyToWindows: bulkApplyWindows,
         retroactive,
         expectedPolicyVersion: bulkPreview.current_policy_version,
       }),
     );
     if (res) {
+      setLastApplyResult(res);
       setBulkPreview(null);
       const warns = pickList(res.warnings_en, res.warnings_tr);
       const summary = t("manufacturers.bulk.applied", {
@@ -816,6 +1037,48 @@ export function ManufacturersPage() {
         version: res.policy_version,
       });
       changed(warns.length > 0 ? `${summary} ${warns.join(" ")}` : summary);
+    }
+  };
+
+  const switchEnforcementMode = async (nextMode: PolicyEnforcementMode) => {
+    if (!v) return;
+    const res = await modeAction.run(() =>
+      api.setEnforcementMode({
+        mode: nextMode,
+        applyToWindows: true,
+        retroactive: false,
+        expectedPolicyVersion: v.policy_version,
+      }),
+    );
+    if (res) {
+      setLastApplyResult(res);
+      changed(
+        nextMode === "default_deny"
+          ? t("manufacturers.mode.defaultDeny")
+          : t("manufacturers.mode.defaultAllow"),
+      );
+    }
+  };
+
+  const applyAllowlistSelection = async () => {
+    if (!v) return;
+    const res = await bulkAction.run(() =>
+      api.applyAllowlistSelection({
+        allowedBrandIds: selectedAllowedBrandIds,
+        defaultDenyMode: true,
+        applyToWindows: true,
+        retroactive: false,
+        expectedPolicyVersion: v.policy_version,
+      }),
+    );
+    if (res) {
+      setLastApplyResult(res);
+      changed(
+        t("manufacturers.bulk.applied", {
+          updated: res.manufacturers_updated,
+          version: res.policy_version,
+        }),
+      );
     }
   };
 
@@ -833,6 +1096,31 @@ export function ManufacturersPage() {
     return set;
   }, [devicesRes.data]);
 
+  const connectedByBrand = useMemo(() => {
+    const map = new Map<string, DeviceView[]>();
+    for (const d of devicesRes.data ?? []) {
+      if (!d.present || !d.category.startsWith("usb_storage")) continue;
+      if (d.matched_brand) {
+        const key = d.matched_brand.toLowerCase();
+        map.set(key, [...(map.get(key) ?? []), d]);
+      }
+      if (d.usb_vid_pid && v) {
+        const vid = d.usb_vid_pid.split(":")[0]?.trim().toUpperCase();
+        if (vid) {
+          for (const m of v.manufacturers) {
+            if (m.identifiers.some((i) => i.kind === "usb_vid" && i.value.toUpperCase() === vid)) {
+              const list = map.get(m.id.toLowerCase()) ?? [];
+              if (!list.some((x) => x.device_key === d.device_key)) {
+                map.set(m.id.toLowerCase(), [...list, d]);
+              }
+            }
+          }
+        }
+      }
+    }
+    return map;
+  }, [devicesRes.data, v]);
+
   const filtered = useMemo(() => {
     if (!v) return [];
     const q = query.trim().toLowerCase();
@@ -840,6 +1128,12 @@ export function ManufacturersPage() {
       if (filter === "allowed" && (!m.allowed || m.denied)) return false;
       if (filter === "denied" && !m.denied) return false;
       if (filter === "configured" && !m.allowed && !m.denied) return false;
+      if (filter === "pending") {
+        const hasPending =
+          !m.enforceable ||
+          (m.candidate_identifiers ?? []).some((c) => !c.generic_or_unusable && !c.promoted);
+        if (!hasPending) return false;
+      }
       if (filter === "connected") {
         const hasConnectedVid = m.identifiers.some(
           (i) => i.kind === "usb_vid" && connectedVids.has(i.value.toUpperCase()),
@@ -853,7 +1147,10 @@ export function ManufacturersPage() {
       const matchId = m.id.toLowerCase().includes(q);
       const matchAliases = m.aliases.some((a) => a.toLowerCase().includes(q));
       const matchIdents = m.identifiers.some((i) => i.value.toLowerCase().includes(q));
-      return matchName || matchId || matchAliases || matchIdents;
+      const matchCandidates = (m.candidate_identifiers ?? []).some((c) =>
+        c.value.toLowerCase().includes(q),
+      );
+      return matchName || matchId || matchAliases || matchIdents || matchCandidates;
     });
   }, [v, query, filter, connectedVids]);
 
@@ -879,6 +1176,85 @@ export function ManufacturersPage() {
         <p className="font-medium">{t("manufacturers.target")}</p>
         <p className="mt-1">{t("manufacturers.configuredNote")}</p>
       </div>
+
+      {/* Authoritative Status & Enforcement Mode Banner */}
+      {v && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 text-sm ${
+            enforcementMode === "default_deny"
+              ? "border-amber-300 bg-amber-50/70 dark:border-amber-800 dark:bg-amber-950/30"
+              : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+          }`}
+          data-testid="enforcement-mode-banner"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {enforcementMode === "default_deny" ? (
+                <Lock className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+              ) : (
+                <Unlock className="size-4 shrink-0 text-slate-600 dark:text-slate-400" aria-hidden />
+              )}
+              <span className="font-semibold">
+                {t("manufacturers.mode.label")}:{" "}
+                {enforcementMode === "default_deny"
+                  ? t("manufacturers.mode.defaultDeny")
+                  : t("manufacturers.mode.defaultAllow")}
+              </span>
+              <Badge
+                tone={
+                  authoritativeStatus === "verified_in_windows"
+                    ? "success"
+                    : authoritativeStatus === "error" || authoritativeStatus === "rollback_required"
+                      ? "danger"
+                      : "info"
+                }
+              >
+                {t(`manufacturers.status.${authoritativeStatus}` as Parameters<typeof t>[0])}
+              </Badge>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {enforcementMode === "default_deny"
+                ? t("manufacturers.mode.defaultDenyHint")
+                : t("manufacturers.mode.defaultAllowHint")}
+            </p>
+            {modeAction.error && <ErrorNotice error={modeAction.error} />}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              variant={enforcementMode === "default_deny" ? "ghost" : "primary"}
+              disabled={readOnly || modeAction.busy}
+              busy={modeAction.busy}
+              onClick={() =>
+                void switchEnforcementMode(
+                  enforcementMode === "default_deny" ? "default_allow" : "default_deny",
+                )
+              }
+            >
+              {enforcementMode === "default_deny"
+                ? t("manufacturers.mode.switchToDefaultAllow")
+                : t("manufacturers.mode.switchToDefaultDeny")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Rollback / Enforcement Error Banner */}
+      {(lastApplyResult?.rollback_performed ||
+        authoritativeStatus === "rollback_required" ||
+        authoritativeStatus === "error") && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
+          data-testid="policy-rollback-banner"
+        >
+          <div className="font-semibold">{t("manufacturers.rollbackBanner")}</div>
+          {lastApplyResult?.error_detail && (
+            <p className="mt-1 break-all font-mono text-xs text-rose-800 dark:text-rose-200">
+              {lastApplyResult.error_detail}
+            </p>
+          )}
+        </div>
+      )}
 
       {v && (
         <WindowsPolicyPlanSection
@@ -916,6 +1292,28 @@ export function ManufacturersPage() {
             >
               {t("manufacturers.bulk.unconfiguredAll")}
             </Button>
+            <Button
+              variant="primary"
+              disabled={readOnly || bulkAction.busy}
+              busy={bulkAction.busy}
+              onClick={() => void openBulkPreview("default_deny_selected")}
+            >
+              {t("manufacturers.bulk.defaultDenySelected")}
+            </Button>
+            <Button
+              disabled={readOnly || bulkAction.busy}
+              busy={bulkAction.busy}
+              onClick={() => void openBulkPreview("block_unknown_devices")}
+            >
+              {t("manufacturers.bulk.blockUnknown")}
+            </Button>
+            <Button
+              disabled={readOnly || bulkAction.busy}
+              busy={bulkAction.busy}
+              onClick={() => void applyAllowlistSelection()}
+            >
+              {t("manufacturers.selection.applySelected")}
+            </Button>
           </div>
           {bulkAction.error && <div className="mt-2"><ErrorNotice error={bulkAction.error} /></div>}
         </Card>
@@ -929,8 +1327,8 @@ export function ManufacturersPage() {
           {/* Search & Category Filter Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group">
-                {(["all", "allowed", "denied", "configured", "connected"] as const).map((f) => (
+              <div className="inline-flex flex-wrap rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group">
+                {(["all", "allowed", "denied", "configured", "pending", "connected"] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
@@ -978,6 +1376,7 @@ export function ManufacturersPage() {
                     m={m}
                     mPlan={mPlan}
                     view={v}
+                    connectedDevices={connectedByBrand.get(m.id.toLowerCase()) ?? []}
                     readOnly={readOnly}
                     onChanged={changed}
                     onEdit={() => setEditing(m)}
@@ -1115,6 +1514,43 @@ export function ManufacturersPage() {
                     overrides: bulkPreview.preserved_device_overrides_count,
                   })}
                 </p>
+                {bulkPreview.enforcement_mode_after && (
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                    {t("manufacturers.bulk.modeAfter")}{" "}
+                    {bulkPreview.enforcement_mode_after === "default_deny"
+                      ? t("manufacturers.mode.defaultDeny")
+                      : t("manufacturers.mode.defaultAllow")}
+                  </p>
+                )}
+                {bulkPreview.unverified_selected_brands &&
+                  bulkPreview.unverified_selected_brands.length > 0 && (
+                    <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                      <div className="font-semibold">{t("manufacturers.bulk.unverifiedWarning")}</div>
+                      <div className="mt-1">{bulkPreview.unverified_selected_brands.join(", ")}</div>
+                    </div>
+                  )}
+                {bulkPreview.conflicts && bulkPreview.conflicts.length > 0 && (
+                  <div className="rounded border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100">
+                    <div className="font-semibold">{t("manufacturers.bulk.conflictWarning")}</div>
+                    <ul className="mt-1 list-disc pl-4">
+                      {bulkPreview.conflicts.map((c) => (
+                        <li key={c}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {pickList(bulkPreview.warnings_en ?? [], bulkPreview.warnings_tr).length > 0 && (
+                  <ul className="list-disc pl-4 text-xs text-amber-800 dark:text-amber-300">
+                    {pickList(bulkPreview.warnings_en ?? [], bulkPreview.warnings_tr).map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+                {bulkPreview.affected_hardware_ids && bulkPreview.affected_hardware_ids.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] break-all dark:border-slate-800 dark:bg-slate-900/50">
+                    {bulkPreview.affected_hardware_ids.slice(0, 12).join(", ")}
+                  </div>
+                )}
                 <label className="flex items-center gap-2 rounded border border-slate-200 p-2.5 text-xs dark:border-slate-800">
                   <Toggle
                     checked={bulkApplyWindows}

@@ -50,7 +50,24 @@ export interface SettingsView {
   notify_on_unblocked_warning?: boolean;
 }
 
-export type BulkManufacturerAction = "allow_all" | "explicit_deny_all" | "unconfigured_all";
+export type PolicyEnforcementMode = "default_allow" | "default_deny";
+
+export type AuthoritativePolicyStatus =
+  | "not_configured"
+  | "pending_changes"
+  | "applying"
+  | "applied_to_windows"
+  | "verified_in_windows"
+  | "partial_drift"
+  | "error"
+  | "rollback_required";
+
+export type BulkManufacturerAction =
+  | "allow_all"
+  | "explicit_deny_all"
+  | "unconfigured_all"
+  | "default_deny_selected"
+  | "block_unknown_devices";
 export type UserRole = "admin" | "read_only";
 
 export type Request =
@@ -107,14 +124,31 @@ export type Request =
   | { type: "list_app_users" }
   | { type: "delete_app_user"; username: string }
   | { type: "verify_exit_authorization"; username: string; password: string }
-  | { type: "preview_bulk_manufacturers"; action: BulkManufacturerAction }
+  | { type: "preview_bulk_manufacturers"; action: BulkManufacturerAction; selected_brand_ids?: string[] }
   | {
       type: "apply_bulk_manufacturers";
       action: BulkManufacturerAction;
+      selected_brand_ids?: string[];
       apply_to_windows: boolean;
       retroactive: boolean;
       expected_policy_version: number;
     }
+  | {
+      type: "set_enforcement_mode";
+      mode: PolicyEnforcementMode;
+      apply_to_windows: boolean;
+      retroactive: boolean;
+      expected_policy_version: number;
+    }
+  | {
+      type: "apply_allowlist_selection";
+      allowed_brand_ids: string[];
+      default_deny_mode: boolean;
+      apply_to_windows: boolean;
+      retroactive: boolean;
+      expected_policy_version: number;
+    }
+  | { type: "verify_brand_hardware_id"; brand_id: string; hardware_id: string; source: string }
   | { type: "get_notification_feed"; after_event_id?: number | null }
   | { type: "query_audit_events"; query: EventQuery }
   | { type: "verify_audit_chain" }
@@ -179,6 +213,9 @@ export const REQUEST_TYPES: readonly RequestType[] = [
   "verify_exit_authorization",
   "preview_bulk_manufacturers",
   "apply_bulk_manufacturers",
+  "set_enforcement_mode",
+  "apply_allowlist_selection",
+  "verify_brand_hardware_id",
   "get_notification_feed",
   "query_audit_events",
   "verify_audit_chain",
@@ -219,6 +256,9 @@ export const PRIVILEGED: ReadonlySet<RequestType> = new Set<RequestType>([
   "list_app_users",
   "delete_app_user",
   "apply_bulk_manufacturers",
+  "set_enforcement_mode",
+  "apply_allowlist_selection",
+  "verify_brand_hardware_id",
 ]);
 
 export interface ServiceStatusView {
@@ -255,6 +295,17 @@ export interface DeviceView {
   enforcement_state: string;
   enforcement_verified: boolean;
   device_override?: "denied" | "allowed" | "none" | null;
+  hardware_ids?: string[];
+  compatible_ids?: string[];
+  container_id?: string | null;
+  bus_type?: string | null;
+  pdo_name?: string | null;
+  location_paths?: string[];
+  disk_number?: number | null;
+  volume_paths?: string[];
+  drive_letters?: string[];
+  is_system_disk?: boolean | null;
+  problem_code?: number | null;
 }
 
 export interface EventView {
@@ -323,6 +374,8 @@ export type WindowsProtectionState =
 
 export interface WindowsProtectionView {
   state: WindowsProtectionState | string;
+  authoritative_status?: AuthoritativePolicyStatus;
+  enforcement_mode?: PolicyEnforcementMode;
   label_tr: string;
   label_en: string;
   detail_tr: string;
@@ -373,11 +426,23 @@ export interface IdentifierView {
   vendor_level_ids: string[];
 }
 
+export interface CandidateIdentifierView {
+  value: string;
+  category: string;
+  verification: Verification | string;
+  source: string;
+  generic_or_unusable: boolean;
+  promoted: boolean;
+  live_matched_instance_id?: string | null;
+  note?: string | null;
+}
+
 export interface ManufacturerView {
   id: string;
   display_name: string;
   aliases: string[];
   identifiers: IdentifierView[];
+  candidate_identifiers?: CandidateIdentifierView[];
   notes: string | null;
   allowed: boolean;
   enabled: boolean;
@@ -393,6 +458,8 @@ export interface ManufacturersView {
   policy_version: number;
   catalog_version: string;
   mode: "dry_run" | "enforce" | string;
+  enforcement_mode?: PolicyEnforcementMode;
+  authoritative_status?: AuthoritativePolicyStatus;
   manufacturers: ManufacturerView[];
   warnings: string[];
   warnings_tr?: string[];
@@ -946,9 +1013,13 @@ export type DeviceOutcomeStatus = "accessible" | "installation_denied" | "driver
 export interface ManufacturerPolicyView {
   brand_id: string;
   display_name: string;
+  aliases?: string[];
   configured_intention: ConfiguredIntention;
   identity_coverage: IdentityCoverage;
   hardware_ids: string[];
+  candidate_identifiers?: CandidateIdentifierView[];
+  live_hardware_ids?: string[];
+  connected_count?: number;
   windows_policy: WindowsPolicyStatus;
   device_outcome: DeviceOutcomeStatus;
   notes?: string | null;
@@ -956,15 +1027,30 @@ export interface ManufacturerPolicyView {
 
 export interface CompiledWindowsPolicy {
   revision_id: string;
+  enforcement_mode?: PolicyEnforcementMode;
+  allow_instance_ids?: string[];
+  deny_instance_ids?: string[];
+  deny_instance_ids_retroactive?: boolean;
   deny_hardware_ids: string[];
   allow_hardware_ids: string[];
+  deny_device_classes?: string[];
+  deny_device_classes_retroactive?: boolean;
   retroactive: boolean;
+  layered?: boolean;
+  deny_unspecified?: boolean;
   fingerprint: string;
 }
 
 export interface ObservedWindowsPolicy {
   active_denies: string[];
   active_allows: string[];
+  active_allow_instances?: string[];
+  active_deny_instances?: string[];
+  active_deny_classes?: string[];
+  deny_device_classes_retroactive?: boolean;
+  deny_instance_ids_retroactive?: boolean;
+  layered?: boolean;
+  deny_unspecified?: boolean;
   retroactive: boolean;
   raw_gpo_present: boolean;
   fingerprint: string;
@@ -974,6 +1060,15 @@ export interface CompoundPolicyDiff {
   added_denies: string[];
   removed_denies: string[];
   retained_denies: string[];
+  added_allows?: string[];
+  removed_allows?: string[];
+  added_allow_instances?: string[];
+  removed_allow_instances?: string[];
+  added_deny_instances?: string[];
+  removed_deny_instances?: string[];
+  added_deny_classes?: string[];
+  removed_deny_classes?: string[];
+  flag_drift?: boolean;
   is_synchronized: boolean;
 }
 
@@ -989,6 +1084,8 @@ export interface DeviceOverrideView {
 export interface CompoundPolicyPlanView {
   revision_id: string;
   policy_version: number;
+  enforcement_mode?: PolicyEnforcementMode;
+  status?: AuthoritativePolicyStatus;
   manufacturers: ManufacturerPolicyView[];
   device_overrides: DeviceOverrideView[];
   compiled: CompiledWindowsPolicy;
@@ -1056,6 +1153,7 @@ export interface ExitAuthorizationView {
 export interface BulkManufacturerPreviewView {
   action: BulkManufacturerAction;
   current_policy_version: number;
+  enforcement_mode_after?: PolicyEnforcementMode;
   total_manufacturers: number;
   currently_allowed: number;
   currently_denied: number;
@@ -1066,6 +1164,11 @@ export interface BulkManufacturerPreviewView {
   connected_likely_allowed: number;
   compiled_deny_ids_count: number;
   compiled_allow_ids_count: number;
+  affected_hardware_ids?: string[];
+  unverified_selected_brands?: string[];
+  conflicts?: string[];
+  warnings_tr?: string[];
+  warnings_en?: string[];
   preserved_custom_identifiers_count: number;
   preserved_device_overrides_count: number;
 }
@@ -1076,6 +1179,9 @@ export interface BulkManufacturerApplyResultView {
   total_manufacturers: number;
   manufacturers_updated: number;
   applied_to_windows: boolean;
+  status?: AuthoritativePolicyStatus;
+  rollback_performed?: boolean;
+  error_detail?: string | null;
   windows_plan: CompoundPolicyPlanView | null;
   windows_apply_result: MutationView | null;
   warnings_tr: string[];

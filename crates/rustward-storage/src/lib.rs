@@ -1710,14 +1710,25 @@ impl Store {
         deny_json: &str,
         allow_json: &str,
         third_json: &str,
+        allow_inst_json: &str,
+        deny_inst_json: &str,
+        deny_cls_json: &str,
     ) -> String {
+        let mode_str = match record.enforcement_mode {
+            rustward_core::policy::PolicyEnforcementMode::DefaultDeny => "default_deny",
+            rustward_core::policy::PolicyEnforcementMode::DefaultAllow => "default_allow",
+        };
         let canonical = [
             record.policy_version.to_string(),
             record.revision_id.clone(),
             record.catalog_version.clone(),
+            mode_str.to_owned(),
             deny_json.to_owned(),
             allow_json.to_owned(),
             third_json.to_owned(),
+            allow_inst_json.to_owned(),
+            deny_inst_json.to_owned(),
+            deny_cls_json.to_owned(),
             u8::from(record.retroactive).to_string(),
             u8::from(record.auto_reconcile).to_string(),
             record.approved_by.clone(),
@@ -1733,6 +1744,10 @@ impl Store {
             version_i64: i64,
             revision_id: String,
             catalog_version: String,
+            enforcement_mode_str: String,
+            allow_inst_json: String,
+            deny_inst_json: String,
+            deny_cls_json: String,
             deny_json: String,
             allow_json: String,
             third_json: String,
@@ -1745,9 +1760,10 @@ impl Store {
         let row: Option<RawApprovedRow> = self
             .conn
             .query_row(
-                "SELECT policy_version, revision_id, catalog_version, deny_ids_json,
-                        allow_ids_json, third_party_denies_json, retroactive, auto_reconcile,
-                        approved_by, approved_ms, signature_sha256
+                "SELECT policy_version, revision_id, catalog_version, enforcement_mode,
+                        allow_instance_ids_json, deny_instance_ids_json, deny_device_classes_json,
+                        deny_ids_json, allow_ids_json, third_party_denies_json,
+                        retroactive, auto_reconcile, approved_by, approved_ms, signature_sha256
                  FROM approved_compound_policy WHERE id = 1",
                 [],
                 |r| {
@@ -1755,14 +1771,18 @@ impl Store {
                         version_i64: r.get(0)?,
                         revision_id: r.get(1)?,
                         catalog_version: r.get(2)?,
-                        deny_json: r.get(3)?,
-                        allow_json: r.get(4)?,
-                        third_json: r.get(5)?,
-                        retroactive: r.get(6)?,
-                        auto_reconcile: r.get(7)?,
-                        approved_by: r.get(8)?,
-                        approved_ms: r.get(9)?,
-                        signature: r.get(10)?,
+                        enforcement_mode_str: r.get(3)?,
+                        allow_inst_json: r.get(4)?,
+                        deny_inst_json: r.get(5)?,
+                        deny_cls_json: r.get(6)?,
+                        deny_json: r.get(7)?,
+                        allow_json: r.get(8)?,
+                        third_json: r.get(9)?,
+                        retroactive: r.get(10)?,
+                        auto_reconcile: r.get(11)?,
+                        approved_by: r.get(12)?,
+                        approved_ms: r.get(13)?,
+                        signature: r.get(14)?,
                     })
                 },
             )
@@ -1771,6 +1791,10 @@ impl Store {
             version_i64,
             revision_id,
             catalog_version,
+            enforcement_mode_str,
+            allow_inst_json,
+            deny_inst_json,
+            deny_cls_json,
             deny_json,
             allow_json,
             third_json,
@@ -1785,10 +1809,18 @@ impl Store {
         };
         let policy_version = u64::try_from(version_i64)
             .map_err(|_| StorageError::Invalid("approved policy version negative".into()))?;
+        let enforcement_mode = match enforcement_mode_str.as_str() {
+            "default_deny" => rustward_core::policy::PolicyEnforcementMode::DefaultDeny,
+            _ => rustward_core::policy::PolicyEnforcementMode::DefaultAllow,
+        };
         let record = ApprovedPolicyRecord {
             policy_version,
             revision_id,
             catalog_version,
+            enforcement_mode,
+            allow_instance_ids: serde_json::from_str(&allow_inst_json)?,
+            deny_instance_ids: serde_json::from_str(&deny_inst_json)?,
+            deny_device_classes: serde_json::from_str(&deny_cls_json)?,
             deny_ids: serde_json::from_str(&deny_json)?,
             allow_ids: serde_json::from_str(&allow_json)?,
             third_party_denies: serde_json::from_str(&third_json)?,
@@ -1797,8 +1829,15 @@ impl Store {
             approved_by,
             approved_ms,
         };
-        let expected_sig =
-            Self::approved_policy_signature(&record, &deny_json, &allow_json, &third_json);
+        let expected_sig = Self::approved_policy_signature(
+            &record,
+            &deny_json,
+            &allow_json,
+            &third_json,
+            &allow_inst_json,
+            &deny_inst_json,
+            &deny_cls_json,
+        );
         if !auth::constant_time_str_eq(&signature, &expected_sig) {
             return Err(StorageError::Invalid(
                 "approved Windows policy snapshot failed integrity verification".into(),
@@ -1815,21 +1854,40 @@ impl Store {
         let deny_json = serde_json::to_string(&record.deny_ids)?;
         let allow_json = serde_json::to_string(&record.allow_ids)?;
         let third_json = serde_json::to_string(&record.third_party_denies)?;
-        let signature =
-            Self::approved_policy_signature(record, &deny_json, &allow_json, &third_json);
+        let allow_inst_json = serde_json::to_string(&record.allow_instance_ids)?;
+        let deny_inst_json = serde_json::to_string(&record.deny_instance_ids)?;
+        let deny_cls_json = serde_json::to_string(&record.deny_device_classes)?;
+        let mode_str = match record.enforcement_mode {
+            rustward_core::policy::PolicyEnforcementMode::DefaultDeny => "default_deny",
+            rustward_core::policy::PolicyEnforcementMode::DefaultAllow => "default_allow",
+        };
+        let signature = Self::approved_policy_signature(
+            record,
+            &deny_json,
+            &allow_json,
+            &third_json,
+            &allow_inst_json,
+            &deny_inst_json,
+            &deny_cls_json,
+        );
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO approved_compound_policy (
-                 id, policy_version, revision_id, catalog_version, deny_ids_json,
-                 allow_ids_json, third_party_denies_json, retroactive, auto_reconcile,
-                 approved_by, approved_ms, signature_sha256
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 id, policy_version, revision_id, catalog_version, enforcement_mode,
+                 allow_instance_ids_json, deny_instance_ids_json, deny_device_classes_json,
+                 deny_ids_json, allow_ids_json, third_party_denies_json,
+                 retroactive, auto_reconcile, approved_by, approved_ms, signature_sha256
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET
                  policy_version = excluded.policy_version,
                  revision_id = excluded.revision_id,
                  catalog_version = excluded.catalog_version,
+                 enforcement_mode = excluded.enforcement_mode,
+                 allow_instance_ids_json = excluded.allow_instance_ids_json,
+                 deny_instance_ids_json = excluded.deny_instance_ids_json,
+                 deny_device_classes_json = excluded.deny_device_classes_json,
                  deny_ids_json = excluded.deny_ids_json,
                  allow_ids_json = excluded.allow_ids_json,
                  third_party_denies_json = excluded.third_party_denies_json,
@@ -1842,6 +1900,10 @@ impl Store {
                 to_i64(record.policy_version)?,
                 record.revision_id,
                 record.catalog_version,
+                mode_str,
+                allow_inst_json,
+                deny_inst_json,
+                deny_cls_json,
                 deny_json,
                 allow_json,
                 third_json,

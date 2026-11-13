@@ -28,6 +28,8 @@ pub enum IdentifierKind {
     InquiryVendor,
     /// USB-IF vendor ID (4 hex digits). Corroborating evidence only.
     UsbVid,
+    /// Exact non-generic Windows PnP Hardware ID (`USBSTOR\...`, `SCSI\...`, `USB\VID_...&PID_...`).
+    HardwareId,
 }
 
 impl IdentifierKind {
@@ -35,15 +37,16 @@ impl IdentifierKind {
     /// brand level (without enumerating every product).
     #[must_use]
     pub const fn enforceable(self) -> bool {
-        matches!(self, Self::InquiryVendor)
+        matches!(self, Self::InquiryVendor | Self::HardwareId)
     }
 }
 
 /// How well an identifier has been confirmed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verification {
     /// Believed correct but never observed by us.
+    #[default]
     Unverified,
     /// Taken from a public registry (e.g. the public USB ID list).
     PublicRegistry,
@@ -51,6 +54,29 @@ pub enum Verification {
     VendorDocumented,
     /// Observed on physical hardware in the RustWard lab, with evidence.
     LabVerified,
+}
+
+/// Candidate or unverified identifier attached to a brand for diagnostic visibility
+/// and safe lab-hardware correlation. NEVER promoted to Windows policy rules until
+/// verified against real Windows PnP hardware IDs and non-generic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateIdentifier {
+    /// Exact string stored verbatim without mutating internal spaces or underscores.
+    pub value: String,
+    /// Semantic classification of this candidate string.
+    pub category: crate::id_intel::IdentifierCategory,
+    /// Verification state (`Unverified` until proven against live PnP hardware).
+    #[serde(default)]
+    pub verification: Verification,
+    /// Provenance / documentation note.
+    #[serde(default)]
+    pub source: String,
+    /// True when the candidate is a generic ID or non-HWID token that can NEVER become an active rule.
+    #[serde(default)]
+    pub generic_or_unusable: bool,
+    /// Optional human-readable explanation of why this candidate is gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One identifier attached to a brand.
@@ -67,7 +93,7 @@ pub struct BrandIdentifier {
 }
 
 /// A brand in the catalog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrandEntry {
     /// Stable slug, e.g. `sandisk`.
     pub id: String,
@@ -80,6 +106,9 @@ pub struct BrandEntry {
     /// Technical identifiers.
     #[serde(default)]
     pub identifiers: Vec<BrandIdentifier>,
+    /// Candidate or unverified strings awaiting physical hardware observation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_identifiers: Vec<CandidateIdentifier>,
     /// Free-form administrator notes.
     #[serde(default)]
     pub notes: Option<String>,
@@ -149,6 +178,8 @@ pub struct ValidatedCatalog {
     inquiry_index: HashMap<String, String>,
     /// VID → brand ids (may be shared).
     vid_index: HashMap<u16, Vec<String>>,
+    /// Upper-cased exact hardware ID → brand id.
+    hardware_id_index: HashMap<String, String>,
     reserved: HashSet<String>,
 }
 
@@ -206,6 +237,7 @@ impl ValidatedCatalog {
         let mut ids = HashSet::new();
         let mut inquiry_index: HashMap<String, String> = HashMap::new();
         let mut vid_index: HashMap<u16, Vec<String>> = HashMap::new();
+        let mut hardware_id_index: HashMap<String, String> = HashMap::new();
         let mut warnings = Vec::new();
 
         for brand in &catalog.brands {
@@ -286,6 +318,41 @@ impl ValidatedCatalog {
                             }
                         }
                     },
+                    IdentifierKind::HardwareId => {
+                        let raw_val = ident.value.trim();
+                        if crate::id_intel::is_generic_storage_identifier(raw_val) {
+                            err(
+                                "hardware_id_generic",
+                                format!(
+                                    "brand {:?}: hardware ID {:?} is a generic storage/class identifier and cannot authorize or block a brand",
+                                    brand.id, ident.value
+                                ),
+                            );
+                        } else if !crate::id_intel::is_enforceable_hardware_id(raw_val) {
+                            err(
+                                "hardware_id_invalid",
+                                format!(
+                                    "brand {:?}: hardware ID {:?} is not a valid concrete PnP hardware ID",
+                                    brand.id, ident.value
+                                ),
+                            );
+                        } else {
+                            let key = raw_val.to_ascii_uppercase();
+                            if let Some(other) = hardware_id_index.get(&key) {
+                                if other != &brand.id {
+                                    err(
+                                        "hardware_id_ambiguous",
+                                        format!(
+                                            "hardware ID {:?} is claimed by both {:?} and {:?}",
+                                            ident.value, other, brand.id
+                                        ),
+                                    );
+                                }
+                            } else {
+                                hardware_id_index.insert(key, brand.id.clone());
+                            }
+                        }
+                    }
                 }
             }
             if brand.enforceable_identifiers().next().is_none() {
@@ -355,6 +422,7 @@ impl ValidatedCatalog {
                 warnings,
                 inquiry_index,
                 vid_index,
+                hardware_id_index,
                 reserved,
             })
         } else {
@@ -393,6 +461,14 @@ impl ValidatedCatalog {
     #[must_use]
     pub fn brands_for_vid(&self, vid: u16) -> &[String] {
         self.vid_index.get(&vid).map_or(&[], Vec::as_slice)
+    }
+
+    /// Brand owning an exact non-generic hardware ID (case-insensitive, spacing preserved).
+    #[must_use]
+    pub fn brand_for_hardware_id(&self, hardware_id: &str) -> Option<&str> {
+        self.hardware_id_index
+            .get(&hardware_id.trim().to_ascii_uppercase())
+            .map(String::as_str)
     }
 
     /// Whether an INQUIRY vendor (raw or `_`-encoded) is a reserved generic value.
@@ -530,6 +606,7 @@ mod tests {
             aliases: vec![],
             identifiers: idents,
             notes: None,
+            ..BrandEntry::default()
         }
     }
 

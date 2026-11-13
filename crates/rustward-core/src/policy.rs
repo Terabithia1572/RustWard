@@ -58,6 +58,19 @@ pub struct DeviceRule {
     pub note: Option<String>,
 }
 
+/// Effective Windows USB storage enforcement posture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyEnforcementMode {
+    /// Default-deny / Allowlist: ONLY explicitly allowed manufacturers/devices are permitted;
+    /// every unlisted, unknown, unverified, disabled, or explicitly denied USB storage device is blocked.
+    #[default]
+    DefaultDeny,
+    /// Default-allow / Denylist: ONLY explicitly denied manufacturers and explicitly denied
+    /// devices are blocked; other USB storage is permitted unless denied.
+    DefaultAllow,
+}
+
 /// The policy file for one workstation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkstationPolicy {
@@ -69,6 +82,9 @@ pub struct WorkstationPolicy {
     pub policy_version: u64,
     /// Mode.
     pub mode: PolicyMode,
+    /// Effective OS enforcement mode (`default_deny` vs `default_allow`).
+    #[serde(default)]
+    pub enforcement_mode: PolicyEnforcementMode,
     /// Catalog version this policy was written against.
     pub catalog_version: String,
     /// Allowed brands.
@@ -398,6 +414,7 @@ mod tests {
                         source: "t".into(),
                     }],
                     notes: None,
+                    ..BrandEntry::default()
                 },
                 BrandEntry {
                     id: "tubitak".into(),
@@ -405,6 +422,7 @@ mod tests {
                     aliases: vec![],
                     identifiers: vec![],
                     notes: None,
+                    ..BrandEntry::default()
                 },
             ],
             reserved_generic_vendors: vec![],
@@ -418,6 +436,7 @@ mod tests {
             workstation_id: "PC-01".into(),
             policy_version: 1,
             mode,
+            enforcement_mode: PolicyEnforcementMode::DefaultDeny,
             catalog_version: "c1".into(),
             allowed_brands: brands
                 .iter()

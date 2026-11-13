@@ -166,6 +166,16 @@ CREATE INDEX security_events_winuser ON security_events(windows_user);
 CREATE INDEX security_events_actor ON security_events(actor_username);
 ",
     ),
+    (
+        4,
+        r"
+-- Persist multi-layer V1.2 default-deny / default-allow posture alongside approved snapshot.
+ALTER TABLE approved_compound_policy ADD COLUMN enforcement_mode TEXT NOT NULL DEFAULT 'default_allow';
+ALTER TABLE approved_compound_policy ADD COLUMN allow_instance_ids_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE approved_compound_policy ADD COLUMN deny_instance_ids_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE approved_compound_policy ADD COLUMN deny_device_classes_json TEXT NOT NULL DEFAULT '[]';
+",
+    ),
 ];
 
 /// Latest schema version known to this build.

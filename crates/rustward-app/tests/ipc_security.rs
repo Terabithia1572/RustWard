@@ -208,9 +208,28 @@ fn privileged_samples(version: u64) -> Vec<Request> {
         },
         Request::ApplyBulkManufacturers {
             action: rustward_core::policy_edit::BulkManufacturerAction::AllowAll,
+            selected_brand_ids: Vec::new(),
             apply_to_windows: false,
             retroactive: true,
             expected_policy_version: version,
+        },
+        Request::SetEnforcementMode {
+            mode: rustward_core::policy::PolicyEnforcementMode::DefaultDeny,
+            apply_to_windows: false,
+            retroactive: true,
+            expected_policy_version: version,
+        },
+        Request::ApplyAllowlistSelection {
+            allowed_brand_ids: vec!["kingston".into()],
+            default_deny_mode: true,
+            apply_to_windows: false,
+            retroactive: true,
+            expected_policy_version: version,
+        },
+        Request::VerifyBrandHardwareId {
+            brand_id: "tubitak-sir-secure-flash".into(),
+            hardware_id: "USB\\VID_0951&PID_1666".into(),
+            source: "rbac_test".into(),
         },
     ];
     for r in &all {
@@ -247,7 +266,10 @@ fn privileged_samples(version: u64) -> Vec<Request> {
             | Request::CreateAppUser { .. }
             | Request::ListAppUsers
             | Request::DeleteAppUser { .. }
-            | Request::ApplyBulkManufacturers { .. } => {}
+            | Request::ApplyBulkManufacturers { .. }
+            | Request::SetEnforcementMode { .. }
+            | Request::ApplyAllowlistSelection { .. }
+            | Request::VerifyBrandHardwareId { .. } => {}
             Request::GetDashboard
             | Request::ListDevices { .. }
             | Request::ListManufacturers

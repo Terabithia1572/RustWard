@@ -8,9 +8,11 @@
 //! It never writes anything and never claims more than the evidence shows:
 //! - a configured policy alone is [`ObservedState::WindowsRuleConfigured`],
 //!   not a denial;
-//! - Code 1 / Code 28 on a connected device whose hardware IDs match a live
-//!   prevent rule is [`ObservedState::WindowsInstallDenied`]; read/write
-//!   paths are still [`ObservedState::WindowsAccessNotVerified`];
+//! - `CM_PROB_NOT_CONFIGURED` (Code 1) alone is never a verified policy denial;
+//! - Code 28 (`CM_PROB_FAILED_INSTALL`) on a connected device whose hardware IDs
+//!   match a live prevent rule—corroborated by SetupAPI `0xE0000248` when the
+//!   SetupAPI log is readable—is [`ObservedState::WindowsInstallDenied`];
+//!   read/write paths are still [`ObservedState::WindowsAccessNotVerified`];
 //! - a disconnected device is never reported as blocked;
 //! - an earlier recorded denial whose evidence is gone is history, not a
 //!   current block.
@@ -19,13 +21,13 @@ use serde::{Deserialize, Serialize};
 
 use rustward_core::catalog::ValidatedCatalog;
 use rustward_core::classify::DeviceCategory;
-use rustward_core::device::{DeviceRecord, DeviceSnapshot};
+use rustward_core::device::{DeviceRecord, DeviceSnapshot, SnapshotIndex};
 use rustward_core::evaluate::{Decision, DecisionReason, Verdict, evaluate_snapshot};
 use rustward_core::policy::ValidatedPolicy;
 
 use crate::assessment::{DeviceAssessment, WindowsInput, assess};
 use crate::policy_eval::{InstallOutcome, evaluate_install};
-use crate::policy_inspect::CapturedPolicy;
+use crate::policy_inspect::{CapturedPolicy, SetupApiDenialRecord};
 use crate::policy_state::PolicySnapshot;
 
 /// `CM_PROB_NOT_CONFIGURED`: seen right after a retroactive removal.
@@ -125,6 +127,16 @@ pub struct ObservedDevice {
     /// confidence, enforcement category).
     #[serde(default)]
     pub assessment: Option<DeviceAssessment>,
+    /// True when SetupAPI `0xE0000248` active policy prohibition matched this
+    /// device (or its USB/Disk ancestor/container sibling).
+    #[serde(default)]
+    pub setupapi_verified: bool,
+    /// SetupAPI section start timestamp for the active `0xE0000248` entry, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setupapi_section_start: Option<String>,
+    /// SetupAPI error detail line for the active `0xE0000248` entry, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setupapi_error_detail: Option<String>,
 }
 
 /// The whole observation.
@@ -149,13 +161,14 @@ impl Observation {
     }
 }
 
-const LISTS: [&str; 7] = [
+const LISTS: [&str; 8] = [
     "DenyDeviceIDs",
     "AllowDeviceIDs",
     "DenyInstanceIDs",
     "AllowInstanceIDs",
     "DenyDeviceClasses",
     "AllowDeviceClasses",
+    "DenyRemovableDevices",
     "DenyUnspecified",
 ];
 
@@ -209,7 +222,7 @@ fn driver_installed(r: &DeviceRecord) -> Option<bool> {
     }
 }
 
-/// Observe one device.
+/// Observe one device without SetupAPI correlation metadata.
 #[must_use]
 pub fn observe_device(
     record: &DeviceRecord,
@@ -217,14 +230,26 @@ pub fn observe_device(
     live: &PolicySnapshot,
     restrictions: bool,
 ) -> ObservedDevice {
+    observe_device_with_setupapi(record, decision, live, restrictions, false, None)
+}
+
+fn observe_device_with_setupapi(
+    record: &DeviceRecord,
+    decision: &Decision,
+    live: &PolicySnapshot,
+    restrictions: bool,
+    setupapi_log_readable: bool,
+    setupapi_match: Option<&SetupApiDenialRecord>,
+) -> ObservedDevice {
     let windows_rule = evaluate_install(live, record);
     let prevented = matches!(windows_rule, InstallOutcome::Prevented { .. });
     let present = record.present;
     let installed = driver_installed(record);
-    let denied_code = matches!(
-        record.problem_code,
-        Some(CM_PROB_NOT_CONFIGURED | CM_PROB_FAILED_INSTALL)
-    );
+    let failed_install_code = record.problem_code == Some(CM_PROB_FAILED_INSTALL);
+    let not_configured_code = record.problem_code == Some(CM_PROB_NOT_CONFIGURED);
+    let setupapi_verified = setupapi_match.is_some();
+    let verified_install_denied =
+        prevented && failed_install_code && (!setupapi_log_readable || setupapi_verified);
     let rw_deny = decision.verdict == Verdict::Deny;
 
     let mut states = Vec::new();
@@ -244,18 +269,34 @@ pub fn observe_device(
         };
         label_status_tr = "Bağlı değil (engelli sayılmaz)".to_string();
         notes.push("Cihaz şu anda bağlı değil; bağlı olmayan bir cihaz engellenmiş sayılmaz.");
-    } else if prevented && denied_code {
+    } else if verified_install_denied {
         states.push(ObservedState::WindowsInstallDenied);
         states.push(ObservedState::WindowsAccessNotVerified);
         evidence = EvidenceLevel::InstallDenied;
         label_status_tr = format!(
             "Windows kurulumu engelledi (Kod {})",
-            record.problem_code.unwrap_or_default()
+            CM_PROB_FAILED_INSTALL
         );
+        if setupapi_verified {
+            notes.push("SetupAPI günlüğünde güncel 0xE0000248 sistem politikası engeli doğrulandı.");
+        }
         notes.push(
             "Windows bu cihazın sürücü kurulumunu reddetti; disk ve birim nesnesi oluşmaz. Okuma/yazma yolları ayrıca test edilmedi.",
         );
-    } else if denied_code {
+    } else if prevented && failed_install_code {
+        states.push(ObservedState::StatusUnknown);
+        evidence = EvidenceLevel::PolicyOnly;
+        label_status_tr =
+            "Kurulum başarısız (Kod 28) — SetupAPI 0xE0000248 doğrulanmadı".to_string();
+        notes.push("Windows Kod 28 bildiriyor ve politika kuralı eşleşiyor; ancak okunabilen SetupAPI günlüğünde aktif 0xE0000248 sistem politikası engeli doğrulanmadığı için doğrulanmış engelleme uyarısı üretilmedi.");
+    } else if prevented && not_configured_code {
+        // CM_PROB_NOT_CONFIGURED (1) alone NEVER counts as verified policy denial.
+        states.push(ObservedState::StatusUnknown);
+        evidence = EvidenceLevel::PolicyOnly;
+        label_status_tr =
+            "Sürücü henüz yapılandırılmadı (Kod 1) — politika engeli doğrulanmadı".to_string();
+        notes.push("Windows Kod 1 (CM_PROB_NOT_CONFIGURED) bildiriyor; bu durum tek başına sistem politikası engeli kanıtı değildir ve doğrulanmış engelleme bildirimi tetiklemez.");
+    } else if failed_install_code || not_configured_code {
         // A failed install without a matching live rule: not our evidence.
         states.push(ObservedState::StatusUnknown);
         evidence = EvidenceLevel::None;
@@ -347,7 +388,79 @@ pub fn observe_device(
         explanation_tr: notes.join(" "),
         history: None,
         assessment: None,
+        setupapi_verified,
+        setupapi_section_start: setupapi_match.and_then(|m| m.section_start.clone()),
+        setupapi_error_detail: setupapi_match.and_then(|m| m.error_detail.clone()),
     }
+}
+
+fn find_setupapi_record<'a>(
+    denials: &'a [SetupApiDenialRecord],
+    instance_id: &str,
+) -> Option<&'a SetupApiDenialRecord> {
+    denials
+        .iter()
+        .find(|d| d.instance_id.eq_ignore_ascii_case(instance_id))
+}
+
+fn non_zero_container_id(cid: Option<&str>) -> Option<&str> {
+    let cid = cid?.trim();
+    if cid.is_empty() || cid == "{00000000-0000-0000-0000-000000000000}" {
+        None
+    } else {
+        Some(cid)
+    }
+}
+
+fn matching_setupapi_denial<'a>(
+    record: &DeviceRecord,
+    index: &SnapshotIndex<'_>,
+    captured: &'a CapturedPolicy,
+) -> Option<&'a SetupApiDenialRecord> {
+    if captured.setupapi_active_denials.is_empty() {
+        return None;
+    }
+    if let Some(hit) = find_setupapi_record(&captured.setupapi_active_denials, &record.instance_id)
+    {
+        return Some(hit);
+    }
+    for anc in index.ancestors(record) {
+        if let Some(hit) = find_setupapi_record(&captured.setupapi_active_denials, &anc.instance_id)
+        {
+            return Some(hit);
+        }
+    }
+    if let Some(cid) = non_zero_container_id(record.container_id.as_deref()) {
+        for sib in &index.snapshot().devices {
+            if sib
+                .container_id
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(cid))
+                && let Some(hit) =
+                    find_setupapi_record(&captured.setupapi_active_denials, &sib.instance_id)
+            {
+                return Some(hit);
+            }
+        }
+    }
+    if let Some(parent_id) = record
+        .parent_instance_id
+        .as_deref()
+        .filter(|p| p.to_ascii_uppercase().starts_with("USB\\VID_"))
+    {
+        for sib in &index.snapshot().devices {
+            if sib
+                .parent_instance_id
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(parent_id))
+                && let Some(hit) =
+                    find_setupapi_record(&captured.setupapi_active_denials, &sib.instance_id)
+            {
+                return Some(hit);
+            }
+        }
+    }
+    None
 }
 
 /// Attach an earlier recorded denial. It is kept only as history when the
@@ -375,28 +488,33 @@ pub fn observe(
     captured: &CapturedPolicy,
 ) -> Observation {
     let decisions = evaluate_snapshot(snapshot, policy, catalog);
+    let index = snapshot.index();
     let restrictions = restrictions_configured(&captured.values);
     let devices = decisions
         .iter()
         .filter(|d| is_usb_storage(d))
         .filter_map(|d| {
-            snapshot
-                .devices
-                .iter()
-                .find(|r| r.instance_id == d.instance_id)
-                .map(|r| {
-                    let mut o = observe_device(r, d, &captured.values, restrictions);
-                    o.assessment = Some(assess(
-                        d,
-                        catalog,
-                        Some(WindowsInput {
-                            present: o.present,
-                            evidence: o.evidence,
-                            driver_installed: o.driver_installed,
-                        }),
-                    ));
-                    o
-                })
+            index.get(&d.instance_id).map(|r| {
+                let setupapi_match = matching_setupapi_denial(r, &index, captured);
+                let mut o = observe_device_with_setupapi(
+                    r,
+                    d,
+                    &captured.values,
+                    restrictions,
+                    captured.setupapi_log_readable,
+                    setupapi_match,
+                );
+                o.assessment = Some(assess(
+                    d,
+                    catalog,
+                    Some(WindowsInput {
+                        present: o.present,
+                        evidence: o.evidence,
+                        driver_installed: o.driver_installed,
+                    }),
+                ));
+                o
+            })
         })
         .collect();
     Observation {
@@ -404,5 +522,116 @@ pub fn observe(
         policy_key_present: captured.key_present,
         windows_restrictions_configured: restrictions,
         devices,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_install::RESTRICTIONS_KEY;
+    use crate::policy_inspect::OsFacts;
+    use crate::policy_state::RegData;
+    use rustward_core::device::SnapshotSource;
+    use rustward_core::policy::{PolicyEnforcementMode, PolicyMode, WorkstationPolicy};
+
+    #[test]
+    fn code_1_never_yields_install_denied_and_setupapi_gates_verified_denial() {
+        let catalog = ValidatedCatalog::from_json(include_str!(
+            "../../../config/manufacturer-catalog.json"
+        ))
+        .unwrap();
+        let raw_policy = WorkstationPolicy {
+            schema_version: 1,
+            workstation_id: "PC-TEST".into(),
+            policy_version: 1,
+            mode: PolicyMode::DryRun,
+            enforcement_mode: PolicyEnforcementMode::DefaultAllow,
+            catalog_version: catalog.catalog().catalog_version.clone(),
+            allowed_brands: vec![],
+            denied_brands: vec![rustward_core::policy::BrandRule {
+                brand_id: "sandisk".into(),
+                enabled: true,
+                note: None,
+            }],
+            denied_devices: vec![],
+            allowed_devices: vec![],
+        };
+        let policy = ValidatedPolicy::validate(raw_policy, &catalog).unwrap();
+
+        let make_snap = |problem_code: Option<u32>| DeviceSnapshot {
+            schema_version: 1,
+            source: SnapshotSource::Synthetic {
+                description: "observer_setupapi_test".into(),
+            },
+            devices: vec![
+                DeviceRecord {
+                    instance_id: r"USB\VID_0781&PID_55A3\0101".into(),
+                    hardware_ids: vec![r"USB\VID_0781&PID_55A3".into()],
+                    enumerator: Some("USB".into()),
+                    container_id: Some("{11111111-1111-1111-1111-111111111111}".into()),
+                    present: Some(true),
+                    ..DeviceRecord::default()
+                },
+                DeviceRecord {
+                    instance_id: r"SCSI\DISK&VEN_USB&PROD_SANDISK_3.2GEN1\7&123&0&000000".into(),
+                    hardware_ids: vec![r"SCSI\Disk_____USB_SanDisk_3.2Gen1".into()],
+                    class_guid: Some("{4d36e967-e325-11ce-bfc1-08002be10318}".into()),
+                    class_name: Some("DiskDrive".into()),
+                    enumerator: Some("SCSI".into()),
+                    parent_instance_id: Some(r"USB\VID_0781&PID_55A3\0101".into()),
+                    container_id: Some("{11111111-1111-1111-1111-111111111111}".into()),
+                    present: Some(true),
+                    problem_code,
+                    ..DeviceRecord::default()
+                },
+            ],
+        };
+
+        let values = PolicySnapshot::default()
+            .with(RESTRICTIONS_KEY, "AllowDenyLayered", RegData::Dword(1))
+            .with(RESTRICTIONS_KEY, "DenyDeviceIDs", RegData::Dword(1))
+            .with(
+                &format!(r"{RESTRICTIONS_KEY}\DenyDeviceIDs"),
+                "1",
+                RegData::Sz(r"SCSI\Disk_____USB_SanDisk_3.2Gen1".into()),
+            );
+
+        // Code 1 must NEVER produce EvidenceLevel::InstallDenied.
+        let cap_no_setupapi = CapturedPolicy {
+            captured_ms: 1,
+            key_present: true,
+            values: values.clone(),
+            read_errors: vec![],
+            removable_storage: PolicySnapshot::default(),
+            os: OsFacts::default(),
+            setupapi_log_readable: true,
+            setupapi_active_denials: vec![SetupApiDenialRecord {
+                instance_id: r"USB\VID_0781&PID_55A3\0101".into(),
+                section_start: Some("2026/11/13 10:00:00.000".into()),
+                error_detail: Some("Error 0xe0000248: forbidden".into()),
+            }],
+        };
+        let obs_code1 = observe(&make_snap(Some(1)), &policy, &catalog, &cap_no_setupapi);
+        assert_eq!(obs_code1.devices[0].evidence, EvidenceLevel::PolicyOnly);
+        assert!(!obs_code1.devices[0]
+            .states
+            .contains(&ObservedState::WindowsInstallDenied));
+
+        // Code 28 WITHOUT matching 0xE0000248 when SetupAPI log is readable => PolicyOnly.
+        let cap_readable_empty = CapturedPolicy {
+            setupapi_active_denials: vec![],
+            ..cap_no_setupapi.clone()
+        };
+        let obs_unverified = observe(&make_snap(Some(28)), &policy, &catalog, &cap_readable_empty);
+        assert_eq!(obs_unverified.devices[0].evidence, EvidenceLevel::PolicyOnly);
+        assert!(!obs_unverified.devices[0].setupapi_verified);
+
+        // Code 28 WITH active 0xE0000248 on USB ancestor => InstallDenied + setupapi_verified.
+        let obs_verified = observe(&make_snap(Some(28)), &policy, &catalog, &cap_no_setupapi);
+        assert_eq!(obs_verified.devices[0].evidence, EvidenceLevel::InstallDenied);
+        assert!(obs_verified.devices[0].setupapi_verified);
+        assert!(obs_verified.devices[0]
+            .states
+            .contains(&ObservedState::WindowsInstallDenied));
     }
 }

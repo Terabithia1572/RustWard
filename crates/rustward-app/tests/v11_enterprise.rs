@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use rustward_app::{
-    AppConfig, AppService, BackendKind, GpoBackend, InventorySource, PolicySource,
+    AppConfig, AppService, BackendKind, GpoBackend, GpoCompoundSpec, InventorySource, PolicySource,
     default_policy_state,
 };
 use rustward_core::catalog::{BrandIdentifier, IdentifierKind, Verification};
@@ -81,10 +81,57 @@ impl MockGpo {
         allows: &[String],
         retroactive: bool,
     ) {
+        let spec = GpoCompoundSpec {
+            allow_device_ids: allows.to_vec(),
+            deny_device_ids: denies.to_vec(),
+            deny_device_ids_retroactive: retroactive,
+            layered: !denies.is_empty() || !allows.is_empty(),
+            ..GpoCompoundSpec::default()
+        };
+        Self::write_spec(pol, &spec);
+    }
+
+    fn write_spec(pol: &Arc<Mutex<PolicySnapshot>>, spec: &GpoCompoundSpec) {
         let mut snap = PolicySnapshot::default();
-        if !denies.is_empty() {
+        if spec.layered && !spec.is_empty() {
+            snap = snap.with(RESTRICTIONS_KEY, "AllowDenyLayered", RegData::Dword(1));
+        }
+        if !spec.allow_instance_ids.is_empty() {
+            snap = snap.with(RESTRICTIONS_KEY, "AllowInstanceIDs", RegData::Dword(1));
+            let sub = format!("{RESTRICTIONS_KEY}\\AllowInstanceIDs");
+            for (idx, val) in spec.allow_instance_ids.iter().enumerate() {
+                snap = snap.with(&sub, &(idx + 1).to_string(), RegData::Sz(val.clone()));
+            }
+        }
+        if !spec.deny_instance_ids.is_empty() {
+            snap = snap.with(RESTRICTIONS_KEY, "DenyInstanceIDs", RegData::Dword(1));
+            if spec.deny_instance_ids_retroactive {
+                snap = snap.with(
+                    RESTRICTIONS_KEY,
+                    "DenyInstanceIDsRetroactive",
+                    RegData::Dword(1),
+                );
+            }
+            let sub = format!("{RESTRICTIONS_KEY}\\DenyInstanceIDs");
+            for (idx, val) in spec.deny_instance_ids.iter().enumerate() {
+                snap = snap.with(&sub, &(idx + 1).to_string(), RegData::Sz(val.clone()));
+            }
+        }
+        if !spec.deny_device_classes.is_empty() {
+            snap = snap.with(RESTRICTIONS_KEY, "DenyDeviceClasses", RegData::Dword(1));
+            snap = snap.with(
+                RESTRICTIONS_KEY,
+                "DenyDeviceClassesRetroactive",
+                RegData::Dword(u32::from(spec.deny_device_classes_retroactive)),
+            );
+            let sub = format!("{RESTRICTIONS_KEY}\\DenyDeviceClasses");
+            for (idx, val) in spec.deny_device_classes.iter().enumerate() {
+                snap = snap.with(&sub, &(idx + 1).to_string(), RegData::Sz(val.clone()));
+            }
+        }
+        if !spec.deny_device_ids.is_empty() {
             snap = snap.with(RESTRICTIONS_KEY, "DenyDeviceIDs", RegData::Dword(1));
-            if retroactive {
+            if spec.deny_device_ids_retroactive {
                 snap = snap.with(
                     RESTRICTIONS_KEY,
                     "DenyDeviceIDsRetroactive",
@@ -92,14 +139,14 @@ impl MockGpo {
                 );
             }
             let sub = format!("{RESTRICTIONS_KEY}\\DenyDeviceIDs");
-            for (idx, val) in denies.iter().enumerate() {
+            for (idx, val) in spec.deny_device_ids.iter().enumerate() {
                 snap = snap.with(&sub, &(idx + 1).to_string(), RegData::Sz(val.clone()));
             }
         }
-        if !allows.is_empty() {
+        if !spec.allow_device_ids.is_empty() {
             snap = snap.with(RESTRICTIONS_KEY, "AllowDeviceIDs", RegData::Dword(1));
             let sub = format!("{RESTRICTIONS_KEY}\\AllowDeviceIDs");
-            for (idx, val) in allows.iter().enumerate() {
+            for (idx, val) in spec.allow_device_ids.iter().enumerate() {
                 snap = snap.with(&sub, &(idx + 1).to_string(), RegData::Sz(val.clone()));
             }
         }
@@ -107,36 +154,14 @@ impl MockGpo {
     }
 }
 
-fn merge_entries(managed: &[String], third_party: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in third_party.iter().chain(managed.iter()) {
-        if !out
-            .iter()
-            .any(|existing: &String| existing.eq_ignore_ascii_case(item))
-        {
-            out.push(item.clone());
-        }
-    }
-    out
-}
-
 impl GpoBackend for MockGpo {
     fn check_capability(&self) -> Result<(), String> {
         Ok(())
     }
 
-    fn apply_compound_policy(
-        &self,
-        deny_ids: &[String],
-        allow_ids: &[String],
-        third_party_denies: &[String],
-        third_party_allows: &[String],
-        retroactive: bool,
-    ) -> Result<(), String> {
+    fn apply_compound_spec(&self, spec: &GpoCompoundSpec) -> Result<(), String> {
         *self.apply_calls.lock().unwrap() += 1;
-        let combined_deny = merge_entries(deny_ids, third_party_denies);
-        let combined_allow = merge_entries(allow_ids, third_party_allows);
-        Self::write_entries(&self.pol, &combined_deny, &combined_allow, retroactive);
+        Self::write_spec(&self.pol, spec);
         Ok(())
     }
 
@@ -150,7 +175,11 @@ impl GpoBackend for MockGpo {
         Ok(())
     }
 
-    fn restart_device_instance(&self, instance_id: &str) -> Result<(), String> {
+    fn restart_usb_storage_device_instance(
+        &self,
+        instance_id: &str,
+        _verified_usb_backed: bool,
+    ) -> Result<(), String> {
         self.restarted_instances
             .lock()
             .unwrap()
@@ -734,6 +763,7 @@ fn phase6_bulk_manufacturer_preview_apply_preserves_custom_ids_and_overrides() {
         .handle_with_token(
             &Request::PreviewBulkManufacturers {
                 action: BulkManufacturerAction::ExplicitDenyAll,
+                selected_brand_ids: Vec::new(),
             },
             &identity(true),
             Some(&token),
@@ -752,6 +782,7 @@ fn phase6_bulk_manufacturer_preview_apply_preserves_custom_ids_and_overrides() {
         .handle_with_token(
             &Request::ApplyBulkManufacturers {
                 action: BulkManufacturerAction::ExplicitDenyAll,
+                selected_brand_ids: Vec::new(),
                 apply_to_windows: true,
                 retroactive: true,
                 expected_policy_version: m1.policy_version,
@@ -788,6 +819,7 @@ fn phase6_bulk_manufacturer_preview_apply_preserves_custom_ids_and_overrides() {
         .handle_with_token(
             &Request::ApplyBulkManufacturers {
                 action: BulkManufacturerAction::AllowAll,
+                selected_brand_ids: Vec::new(),
                 apply_to_windows: false,
                 retroactive: true,
                 expected_policy_version: applied.policy_version,
@@ -804,6 +836,7 @@ fn phase6_bulk_manufacturer_preview_apply_preserves_custom_ids_and_overrides() {
         .handle_with_token(
             &Request::ApplyBulkManufacturers {
                 action: BulkManufacturerAction::UnconfiguredAll,
+                selected_brand_ids: Vec::new(),
                 apply_to_windows: false,
                 retroactive: true,
                 expected_policy_version: allow_res.policy_version,

@@ -180,12 +180,32 @@ fn all_requests() -> Vec<Request> {
         },
         Request::PreviewBulkManufacturers {
             action: BulkManufacturerAction::AllowAll,
+            selected_brand_ids: vec![],
         },
         Request::ApplyBulkManufacturers {
             action: BulkManufacturerAction::ExplicitDenyAll,
+            selected_brand_ids: vec![],
             apply_to_windows: true,
             retroactive: true,
             expected_policy_version: 1,
+        },
+        Request::SetEnforcementMode {
+            mode: rustward_core::policy::PolicyEnforcementMode::DefaultDeny,
+            apply_to_windows: true,
+            retroactive: false,
+            expected_policy_version: 1,
+        },
+        Request::ApplyAllowlistSelection {
+            allowed_brand_ids: vec!["sandisk".into()],
+            default_deny_mode: true,
+            apply_to_windows: true,
+            retroactive: false,
+            expected_policy_version: 1,
+        },
+        Request::VerifyBrandHardwareId {
+            brand_id: "aselsan".into(),
+            hardware_id: r"USBSTOR\DiskASELSAN_Secure__1.00".into(),
+            source: "Lab observation".into(),
         },
         Request::GetNotificationFeed {
             after_event_id: Some(0),
@@ -254,6 +274,9 @@ fn all_requests() -> Vec<Request> {
             | Request::VerifyExitAuthorization { .. }
             | Request::PreviewBulkManufacturers { .. }
             | Request::ApplyBulkManufacturers { .. }
+            | Request::SetEnforcementMode { .. }
+            | Request::ApplyAllowlistSelection { .. }
+            | Request::VerifyBrandHardwareId { .. }
             | Request::GetNotificationFeed { .. }
             | Request::QueryAuditEvents { .. }
             | Request::VerifyAuditChain

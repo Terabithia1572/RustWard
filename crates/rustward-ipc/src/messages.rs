@@ -2,11 +2,13 @@
 //! `apps/rustward-desktop/src/api/types.ts`; keep both in sync.
 
 use rustward_core::explain::Explanation;
+use rustward_core::policy::PolicyEnforcementMode;
 use rustward_core::policy_edit::{BulkManufacturerAction, ManufacturerInput};
 pub use rustward_enforcement::compound_policy::{
-    CompiledWindowsPolicy, CompoundPolicyDiff, CompoundPolicyPlanView, ConfiguredIntention,
-    DeviceOutcomeStatus, DeviceOverrideView, IdentityCoverage, LocalizedText,
-    ManufacturerPolicyView, ObservedWindowsPolicy, WindowsPolicyStatus,
+    AuthoritativePolicyStatus, CandidateIdentifierView, CompiledWindowsPolicy, CompoundPolicyDiff,
+    CompoundPolicyPlanView, ConfiguredIntention, DeviceOutcomeStatus, DeviceOverrideView,
+    IdentityCoverage, LocalizedText, ManufacturerPolicyView, ObservedWindowsPolicy,
+    WindowsPolicyStatus,
 };
 use rustward_enforcement::installed_assessment::InstalledAssessment;
 use rustward_enforcement::policy_inspect::PolicyInspection;
@@ -412,13 +414,19 @@ pub enum Request {
     },
     /// Preview manufacturer and USB device impact before confirming bulk operations.
     PreviewBulkManufacturers {
-        /// Target bulk state (`allow_all` | `explicit_deny_all` | `unconfigured_all`).
+        /// Target bulk state (`allow_all` | `explicit_deny_all` | `unconfigured_all` | `default_deny_selected` | `block_unknown_devices`).
         action: BulkManufacturerAction,
+        /// Selected allowed brand slugs (used for `default_deny_selected`).
+        #[serde(default)]
+        selected_brand_ids: Vec<String>,
     },
     /// Atomically update all catalog manufacturers and optionally commit Windows GPO.
     ApplyBulkManufacturers {
         /// Target bulk state.
         action: BulkManufacturerAction,
+        /// Selected allowed brand slugs (used for `default_deny_selected`).
+        #[serde(default)]
+        selected_brand_ids: Vec<String>,
         /// When `true`, also compiles and commits Windows GPO in the same operation.
         #[serde(default)]
         apply_to_windows: bool,
@@ -427,6 +435,44 @@ pub enum Request {
         retroactive: bool,
         /// Optimistic concurrency version check.
         expected_policy_version: u64,
+    },
+    /// Switch the workstation USB policy enforcement mode (`default_deny` allowlist vs `default_allow` denylist).
+    SetEnforcementMode {
+        /// Target enforcement mode (`default_deny` | `default_allow`).
+        mode: PolicyEnforcementMode,
+        /// When `true`, immediately compiles and commits Windows Group Policy with readback verification.
+        #[serde(default)]
+        apply_to_windows: bool,
+        /// Apply retroactive flag to specific `DenyDeviceIDs` / `DenyInstanceIDs` (never class-wide).
+        #[serde(default)]
+        retroactive: bool,
+        /// Optimistic concurrency version check.
+        expected_policy_version: u64,
+    },
+    /// Replace the active allowlist selection under `DefaultDeny` (moving unselected manufacturers out).
+    ApplyAllowlistSelection {
+        /// Catalog slugs to keep allowed (must be verified to enter `AllowDeviceIDs`).
+        allowed_brand_ids: Vec<String>,
+        /// Ensure `enforcement_mode` is set to `DefaultDeny` in the same atomic edit.
+        #[serde(default = "default_true")]
+        default_deny_mode: bool,
+        /// Commit to Windows Group Policy with readback verification and targeted PnP recovery.
+        #[serde(default)]
+        apply_to_windows: bool,
+        /// Apply retroactive flag to specific `DenyDeviceIDs` / `DenyInstanceIDs` (never class-wide).
+        #[serde(default)]
+        retroactive: bool,
+        /// Optimistic concurrency version check.
+        expected_policy_version: u64,
+    },
+    /// Verify and promote a specific observed hardware ID into a catalog manufacturer profile.
+    VerifyBrandHardwareId {
+        /// Catalog manufacturer slug (e.g. `tubitak-sir-secure-flash`, `aselsan`).
+        brand_id: String,
+        /// Non-generic specific PnP hardware ID observed on physical media.
+        hardware_id: String,
+        /// Provenance / verification evidence note.
+        source: String,
     },
     /// Read sanitized real enforcement notification feed for desktop toast notifier.
     GetNotificationFeed {
@@ -523,7 +569,10 @@ impl Request {
             | Self::CreateAppUser { .. }
             | Self::ListAppUsers
             | Self::DeleteAppUser { .. }
-            | Self::ApplyBulkManufacturers { .. } => AccessLevel::Administrator,
+            | Self::ApplyBulkManufacturers { .. }
+            | Self::SetEnforcementMode { .. }
+            | Self::ApplyAllowlistSelection { .. }
+            | Self::VerifyBrandHardwareId { .. } => AccessLevel::Administrator,
         }
     }
 
@@ -601,6 +650,39 @@ pub struct DeviceView {
     /// Explicit device-level override status: "denied" | "allowed" | "none".
     #[serde(default)]
     pub device_override: Option<String>,
+    /// PnP hardware IDs reported for this device node.
+    #[serde(default)]
+    pub hardware_ids: Vec<String>,
+    /// PnP compatible IDs reported for this device node.
+    #[serde(default)]
+    pub compatible_ids: Vec<String>,
+    /// PnP ContainerId GUID grouping functions of one physical device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_id: Option<String>,
+    /// Storage transport bus type (`USB`, `NVMe`, `SATA`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_type: Option<String>,
+    /// Physical Device Object name (`\Device\...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdo_name: Option<String>,
+    /// PCI / USB topology location paths.
+    #[serde(default)]
+    pub location_paths: Vec<String>,
+    /// Physical drive number when bound (`PhysicalDrive<N>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_number: Option<u32>,
+    /// Mounted Win32 volume GUID paths (read-only metadata).
+    #[serde(default)]
+    pub volume_paths: Vec<String>,
+    /// Mounted drive letters / mount points (e.g. `C:\`, `G:\`).
+    #[serde(default)]
+    pub drive_letters: Vec<String>,
+    /// True when hosting boot, system, or pagefile partitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_system_disk: Option<bool>,
+    /// Device Manager CM problem code (e.g. `28`, `1`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem_code: Option<u32>,
 }
 
 /// Dashboard.
@@ -708,6 +790,9 @@ pub struct ManufacturerView {
     /// Turkish rendering of `issues`.
     #[serde(default)]
     pub issues_tr: Vec<String>,
+    /// Verbatim candidate/unverified identifiers carried for inspection & lab verification.
+    #[serde(default)]
+    pub candidate_identifiers: Vec<CandidateIdentifierView>,
 }
 
 /// Catalog + allowlist view.
@@ -721,6 +806,12 @@ pub struct ManufacturersView {
     pub catalog_version: String,
     /// `dry_run` | `enforce`.
     pub mode: String,
+    /// Effective enforcement mode (`default_deny` allowlist vs `default_allow` denylist).
+    #[serde(default)]
+    pub enforcement_mode: PolicyEnforcementMode,
+    /// Single authoritative Windows policy status.
+    #[serde(default)]
+    pub authoritative_status: AuthoritativePolicyStatus,
     /// Manufacturers.
     pub manufacturers: Vec<ManufacturerView>,
     /// Global warnings.
@@ -990,6 +1081,7 @@ pub struct SimulationView {
 /// A successful response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ResponseBody {
     /// Dashboard.
     Dashboard(DashboardView),
@@ -1387,6 +1479,12 @@ pub struct WindowsProtectionView {
     /// state, most fundamental first.
     #[serde(default)]
     pub blockers: Vec<ProtectionBlockerView>,
+    /// Single authoritative synchronization/enforcement status.
+    #[serde(default)]
+    pub authoritative_status: AuthoritativePolicyStatus,
+    /// Active workstation enforcement mode (`default_deny` vs `default_allow`).
+    #[serde(default)]
+    pub enforcement_mode: PolicyEnforcementMode,
 }
 
 /// Counts of USB storage devices by Phase 6 category.
@@ -1556,6 +1654,24 @@ pub struct BulkManufacturerPreviewView {
     pub preserved_custom_identifiers_count: u32,
     /// Count of explicit per-device overrides (`denied_devices` + `allowed_devices`) preserved intact.
     pub preserved_device_overrides_count: u32,
+    /// Enforcement mode resulting from this previewed action.
+    #[serde(default)]
+    pub enforcement_mode_after: PolicyEnforcementMode,
+    /// Specific hardware IDs compiled into Windows policy if applied.
+    #[serde(default)]
+    pub affected_hardware_ids: Vec<String>,
+    /// Selected or affected brands whose hardware identities remain unverified.
+    #[serde(default)]
+    pub unverified_selected_brands: Vec<String>,
+    /// Diagnostic conflict summaries detected before applying.
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    /// Turkish confirmation warnings/advisories.
+    #[serde(default)]
+    pub warnings_tr: Vec<String>,
+    /// English confirmation warnings/advisories.
+    #[serde(default)]
+    pub warnings_en: Vec<String>,
 }
 
 /// Post-apply report after atomic bulk manufacturer update.
@@ -1571,6 +1687,15 @@ pub struct BulkManufacturerApplyResultView {
     pub manufacturers_updated: u32,
     /// True if also committed to Windows Local Group Policy in the same flow.
     pub applied_to_windows: bool,
+    /// Single authoritative status after commit/verification.
+    #[serde(default)]
+    pub status: AuthoritativePolicyStatus,
+    /// True when Windows policy readback verification failed and rollback was triggered.
+    #[serde(default)]
+    pub rollback_performed: bool,
+    /// Error summary if Windows apply or readback failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
     /// Updated compound policy plan after edit.
     pub windows_plan: Option<CompoundPolicyPlanView>,
     /// Result of Windows GPO apply transaction when `applied_to_windows == true`.

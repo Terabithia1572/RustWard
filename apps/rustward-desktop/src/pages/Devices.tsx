@@ -243,11 +243,26 @@ export function DevicesPage() {
                       }`}
                     >
                       <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5 font-medium">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium">
                           {deviceName(d)}
                           {d.synthetic && <Badge tone="synthetic">{t("badge.synthetic")}</Badge>}
+                          {d.is_system_disk && <Badge tone="info">{t("devices.systemDiskProtected")}</Badge>}
                         </div>
                         <div className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">{d.display_id}</div>
+                        {((d.drive_letters && d.drive_letters.length > 0) || d.bus_type) && (
+                          <div className="mt-1 flex flex-wrap gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                            {d.drive_letters && d.drive_letters.length > 0 && (
+                              <Badge tone="neutral">
+                                {t("devices.driveLetters")}: {d.drive_letters.join(", ")}
+                              </Badge>
+                            )}
+                            {d.bus_type && (
+                              <Badge tone="neutral">
+                                {t("devices.busType")}: {d.bus_type}
+                              </Badge>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         {tx("category", d.category)}

@@ -29,6 +29,30 @@
           "value": "0871",
           "verification": "public_registry",
           "source": "usb.ids public registry (0871 SanDisk, Inc.)"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "SCSI\\Disk_____USB_SanDisk_3.2Gen1",
+          "verification": "lab_verified",
+          "source": "Observed on physical SanDisk 3.2Gen1 UASP drive (0781:55A3) in Windows 10 VM lab"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "SCSI\\Disk_____USB_SanDisk_3.2Gen11.00",
+          "verification": "lab_verified",
+          "source": "Observed on physical SanDisk 3.2Gen1 UASP drive (0781:55A3) in Windows 10 VM lab"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "SCSI\\_____USB_SanDisk_3.2Gen11",
+          "verification": "lab_verified",
+          "source": "Observed on physical SanDisk 3.2Gen1 UASP drive (0781:55A3) in Windows 10 VM lab"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "USBSTOR\\DiskSanDisk_",
+          "verification": "vendor_documented",
+          "source": "Windows USBSTOR vendor-level hardware identifier for SanDisk BOT drives"
         }
       ],
       "notes": "Lab verified on physical SanDisk 3.2Gen1 (UASP SCSI transport VID 0781 PID 55A3) and classic USBSTOR media."
@@ -119,6 +143,24 @@
           "value": "346D",
           "verification": "lab_verified",
           "source": "Observed USB VID 346D on physical test device"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "USBSTOR\\DiskVendorC_ProductCode_____3.20",
+          "verification": "lab_verified",
+          "source": "Observed on physical VendorC test device (VID 346D PID 5678) in Windows 10 VM lab"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "USBSTOR\\DiskVendorC_ProductCode_____",
+          "verification": "lab_verified",
+          "source": "Observed on physical VendorC test device (VID 346D PID 5678) in Windows 10 VM lab"
+        },
+        {
+          "kind": "hardware_id",
+          "value": "USB\\VID_346D&PID_5678",
+          "verification": "lab_verified",
+          "source": "Observed USB VID 346D PID 5678 parent hardware ID on physical VendorC device"
         }
       ],
       "notes": "Observed USB controller reporting VendorC (VID 346D / PID 5678)."
@@ -1096,6 +1138,106 @@
           "source": "Strontium Pollex and Ammo USB specifications (truncated to Strontiu)"
         }
       ]
+    },
+    {
+      "id": "tubitak-sir-secure-flash",
+      "display_name": "TÜBİTAK SIR Secure Flash",
+      "aliases": [
+        "TÜBİTAK",
+        "TUBITAK",
+        "SIR",
+        "Secure Flash",
+        "TÜBİTAK SIR",
+        "TUBITAK SIR"
+      ],
+      "identifiers": [],
+      "candidate_identifiers": [
+        {
+          "value": "USBSTOR\\Disk TUBITAK SIR_Secure_Flash0100",
+          "category": "vendor_specific_hardware_id",
+          "verification": "unverified",
+          "source": "Reported candidate PnP hardware ID awaiting live TÜBİTAK SIR hardware observation",
+          "generic_or_unusable": false,
+          "note": "Tam donanım kimliği adayı; canlı Windows aygıtı olmadan otomatik etkinleştirilmez."
+        },
+        {
+          "value": "USBSTOR\\Disk TUBITAK SIR Secure_Flash",
+          "category": "vendor_specific_hardware_id",
+          "verification": "unverified",
+          "source": "Reported candidate PnP hardware ID awaiting live TÜBİTAK SIR hardware observation",
+          "generic_or_unusable": false,
+          "note": "Boşluk yapısını birebir koruyan aday kimlik."
+        },
+        {
+          "value": "USBSTOR\\Disk TUBITAK",
+          "category": "vendor_specific_hardware_id",
+          "verification": "unverified",
+          "source": "Reported vendor-level candidate hardware ID awaiting physical device verification",
+          "generic_or_unusable": false,
+          "note": "Üretici düzeyinde aday kimlik (boşluklar alt çizgiye dönüştürülmez)."
+        },
+        {
+          "value": "USBSTOR\\TUBITAK_SIR_Secure_Flash0",
+          "category": "vendor_specific_hardware_id",
+          "verification": "unverified",
+          "source": "Reported compact USBSTOR candidate identifier awaiting hardware verification",
+          "generic_or_unusable": false,
+          "note": "Doğrulama bekliyor."
+        },
+        {
+          "value": "TUBITAK_SIR_Secure_Flash0",
+          "category": "compatible_id",
+          "verification": "unverified",
+          "source": "Reported product string without bus prefix",
+          "generic_or_unusable": false,
+          "note": "Yol öneki olmayan aday dize; tek başına kural olarak uygulanmaz."
+        },
+        {
+          "value": "USBSTOR\\Gen Disk",
+          "category": "generic_storage_id",
+          "verification": "unverified",
+          "source": "Generic storage class identifier",
+          "generic_or_unusable": true,
+          "note": "Genel depolama kimliği — asla AllowDeviceIDs veya marka ret kuralına eklenmez."
+        },
+        {
+          "value": "gisa",
+          "category": "unverified_token",
+          "verification": "unverified",
+          "source": "Short unverified candidate string",
+          "generic_or_unusable": true,
+          "note": "Doğrulanmamış kısa belirteç; donanım doğrulaması olmadan aktif kurala alınmaz."
+        },
+        {
+          "value": "pola",
+          "category": "unverified_token",
+          "verification": "unverified",
+          "source": "Short unverified candidate string",
+          "generic_or_unusable": true,
+          "note": "Doğrulanmamış kısa belirteç; donanım doğrulaması olmadan aktif kurala alınmaz."
+        },
+        {
+          "value": "Gen Disk",
+          "category": "generic_storage_id",
+          "verification": "unverified",
+          "source": "Generic compatible ID",
+          "generic_or_unusable": true,
+          "note": "Genel uyumluluk kimliği — asla AllowDeviceIDs veya marka ret kuralına eklenmez."
+        }
+      ],
+      "notes": "Özel TÜBİTAK SIR Secure Flash profili. Fiziksel TÜBİTAK SIR aygıtı Windows altında doğrulanana kadar aday kimlikler otomatik olarak AllowDeviceIDs içerisine alınmaz."
+    },
+    {
+      "id": "aselsan",
+      "display_name": "ASELSAN",
+      "aliases": [
+        "ASELSAN",
+        "ASELSAN USB",
+        "ASELSAN Secure Flash"
+      ],
+      "identifiers": [],
+      "candidate_identifiers": [],
+      "notes": "Doğrulama bekliyor: ASELSAN USB aygıtı fiziksel olarak bağlandığında BOT (USBSTOR) veya UASP (SCSI) kimlikleri gerçek Windows PnP ağacından yakalanacaktır. Uydurma VID/PID veya donanım kimliği içermez."
     }
   ],
   "reserved_generic_vendors": [

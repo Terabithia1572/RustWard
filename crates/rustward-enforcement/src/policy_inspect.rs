@@ -98,9 +98,30 @@ pub struct CapturedPolicy {
     /// Removable Storage Access policy values (key + one level of
     /// subkeys), read-only; empty when not configured.
     #[serde(default)]
+    /// Removable Storage Access policy snapshot (read-only).
     pub removable_storage: PolicySnapshot,
     /// OS facts.
     pub os: OsFacts,
+    /// Whether `%SystemRoot%\INF\setupapi.dev.log` could be read during this capture.
+    #[serde(default)]
+    pub setupapi_log_readable: bool,
+    /// Active SetupAPI `0xE0000248` ("forbidden by system policy") outcomes where the
+    /// latest install section for an instance ended in policy denial.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setupapi_active_denials: Vec<SetupApiDenialRecord>,
+}
+
+/// SetupAPI policy denial record correlated from `setupapi.dev.log`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupApiDenialRecord {
+    /// Upper-cased PnP instance ID (`USBSTOR\...`, `SCSI\...`, `USB\...`).
+    pub instance_id: String,
+    /// Timestamp extracted from `>>>  Section start ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_start: Option<String>,
+    /// Error summary line (`Error 0xe0000248: ...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
 }
 
 /// One list policy as found.
