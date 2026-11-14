@@ -87,6 +87,10 @@ pub struct SettingsView {
     pub audit_retention_days: u32,
     /// Service refresh interval.
     pub inventory_refresh_seconds: u32,
+    /// Master switch for automatic changes to Windows (policy writes,
+    /// rollback, device restart). Off by default.
+    #[serde(default)]
+    pub automatic_application_enabled: bool,
     /// Re-apply the last admin-approved Windows USB GPO policy snapshot at Windows startup.
     #[serde(default = "default_true")]
     pub reconcile_on_startup: bool,
@@ -109,7 +113,8 @@ impl Default for SettingsView {
             notifications_enabled: true,
             audit_retention_days: 365,
             inventory_refresh_seconds: 30,
-            reconcile_on_startup: true,
+            automatic_application_enabled: false,
+            reconcile_on_startup: false,
             session_idle_timeout_minutes: default_idle_timeout_minutes(),
             notify_on_blocked: true,
             notify_on_unblocked_warning: true,

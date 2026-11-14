@@ -56,7 +56,14 @@ pub struct AppSettings {
     pub audit_retention_days: u32,
     /// Background inventory refresh interval for the service, seconds.
     pub inventory_refresh_seconds: u32,
+    /// Master switch for every code path that changes Windows (Group
+    /// Policy writes, policy rollback, device restart). Off unless an
+    /// administrator turns it on; absent in stored settings from 1.1.0 and
+    /// earlier, which therefore read as off after an upgrade.
+    #[serde(default)]
+    pub automatic_application_enabled: bool,
     /// Re-apply the last admin-approved Windows USB GPO snapshot when Windows / service starts.
+    /// Only honoured while `automatic_application_enabled` is on.
     #[serde(default = "default_true")]
     pub reconcile_on_startup: bool,
     /// Idle session auto-lock threshold in minutes.
@@ -78,7 +85,9 @@ impl Default for AppSettings {
             notifications_enabled: true,
             audit_retention_days: 365,
             inventory_refresh_seconds: 30,
-            reconcile_on_startup: true,
+            automatic_application_enabled: false,
+            // Unattended writes at service start are opt-in on new installations.
+            reconcile_on_startup: false,
             session_idle_timeout_minutes: default_idle_timeout_minutes(),
             notify_on_blocked: true,
             notify_on_unblocked_warning: true,

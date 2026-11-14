@@ -201,18 +201,20 @@ impl Drop for KeyGuard {
 pub struct GpoPolicyWriter;
 
 impl GpoPolicyWriter {
-    /// Ensures `C:\Windows\System32\GroupPolicy\Machine\Registry.pol` has a valid PReg header.
-    /// If corrupted (e.g. all zero bytes from unclean write), heals it so OpenLocalMachineGPO does not fail with 0x80004005.
+    /// Checks that the machine policy file, when present, starts with the
+    /// `PReg` signature. **Read-only.** RustWard never repairs or rewrites
+    /// this file: it holds every local machine policy, not only RustWard's,
+    /// so overwriting it would silently discard an administrator's other
+    /// settings. An invalid file is reported and left untouched.
     #[cfg(windows)]
-    fn ensure_valid_registry_pol() {
+    fn registry_pol_problem() -> Option<String> {
         let pol_path = r"C:\Windows\System32\GroupPolicy\Machine\Registry.pol";
-        if std::fs::read(pol_path)
-            .ok()
-            .filter(|b| b.len() >= 8 && &b[0..4] != b"PReg")
-            .is_some()
-        {
-            let valid_header = [0x50, 0x52, 0x65, 0x67, 0x01, 0x00, 0x00, 0x00];
-            let _ = std::fs::write(pol_path, valid_header);
+        match std::fs::read(pol_path) {
+            Ok(b) if !b.is_empty() && !b.starts_with(b"PReg") => Some(format!(
+                "the local machine policy file ({pol_path}) is not a valid policy file; RustWard did not modify it. Back it up and repair it (for example by re-saving a setting in gpedit.msc) before applying a policy"
+            )),
+            // Missing or empty: Windows creates it on the first save.
+            _ => None,
         }
     }
 
@@ -220,7 +222,9 @@ impl GpoPolicyWriter {
     pub fn check_capability() -> Result<(), String> {
         #[cfg(windows)]
         {
-            Self::ensure_valid_registry_pol();
+            if let Some(problem) = Self::registry_pol_problem() {
+                return Err(problem);
+            }
             let _com = ComGuard::init();
             let mut gpo_raw: *mut c_void = ptr::null_mut();
             // SAFETY: CoCreateInstance for CLSID_GROUP_POLICY_OBJECT.
@@ -336,7 +340,9 @@ impl GpoPolicyWriter {
 
         #[cfg(windows)]
         {
-            Self::ensure_valid_registry_pol();
+            if let Some(problem) = Self::registry_pol_problem() {
+                return Err(problem);
+            }
             let _com = ComGuard::init();
             let mut gpo_raw: *mut c_void = ptr::null_mut();
             // SAFETY: CoCreateInstance for CLSID_GROUP_POLICY_OBJECT.
@@ -452,7 +458,9 @@ impl GpoPolicyWriter {
 
         #[cfg(windows)]
         {
-            Self::ensure_valid_registry_pol();
+            if let Some(problem) = Self::registry_pol_problem() {
+                return Err(problem);
+            }
             let _com = ComGuard::init();
             let mut gpo_raw: *mut c_void = ptr::null_mut();
             // SAFETY: CoCreateInstance for CLSID_GROUP_POLICY_OBJECT.
@@ -641,21 +649,25 @@ impl GpoPolicyWriter {
             match res {
                 Ok(output) => {
                     let out = String::from_utf8_lossy(&output.stdout);
-                    // Pnputil typically returns 0 on success (or 3010 if restart needed)
-                    if !output.status.success()
-                        && !out.contains("restarted")
-                        && !out.contains("başarıyla")
+                    // 0 = restarted; 3010 = restarted, reboot needed.
+                    if output.status.success()
+                        || output.status.code() == Some(3010)
+                        || out.contains("restarted")
+                        || out.contains("başarıyla")
                     {
-                        // If restart-device reported failure, attempt remove + directed scan fallback
-                        let _ = std::process::Command::new("pnputil.exe")
-                            .arg("/remove-device")
-                            .arg(trimmed)
-                            .output();
-                        let _ = std::process::Command::new("pnputil.exe")
-                            .arg("/scan-devices")
-                            .output();
+                        Ok(())
+                    } else {
+                        // No fallback: removing the device node is a larger
+                        // change than the administrator asked for. Report
+                        // the failure so they can reconnect the device.
+                        Err(format!(
+                            "Windows could not restart the device (pnputil exit code {}); disconnect and reconnect it",
+                            output
+                                .status
+                                .code()
+                                .map_or_else(|| "unknown".to_owned(), |c| c.to_string())
+                        ))
                     }
-                    Ok(())
                 }
                 Err(e) => Err(format!("failed to invoke pnputil: {e}")),
             }

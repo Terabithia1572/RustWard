@@ -217,6 +217,12 @@ impl Drop for TempDir {
 }
 
 fn harness(name: &str, auth_enforced: bool) -> Harness {
+    harness_with(name, auth_enforced, true)
+}
+
+/// `automatic`: whether an administrator has already turned automatic
+/// application on (stored in settings, the same way the product stores it).
+fn harness_with(name: &str, auth_enforced: bool, automatic: bool) -> Harness {
     let dir = TempDir::new(name);
     let db_path = dir.0.join("rustward.db");
     let clock = Arc::new(ManualClock::new(1_794_100_000_000));
@@ -225,7 +231,19 @@ fn harness(name: &str, auth_enforced: bool) -> Harness {
     )));
     let pol = Pol(Arc::new(Mutex::new(PolicySnapshot::default())));
     let gpo = Arc::new(MockGpo::new(Arc::clone(&pol.0)));
-    let store = Store::open(&db_path, clock.clone()).unwrap();
+    let mut store = Store::open(&db_path, clock.clone()).unwrap();
+    if automatic {
+        store
+            .save_settings(
+                &rustward_storage::AppSettings {
+                    automatic_application_enabled: true,
+                    reconcile_on_startup: true,
+                    ..rustward_storage::AppSettings::default()
+                },
+                "test-setup",
+            )
+            .unwrap();
+    }
     let service = AppService::new(
         store,
         clock.clone(),
@@ -682,6 +700,7 @@ fn phase5_persistence_third_party_preservation_and_startup_reconcile() {
         .handle_with_token(
             &Request::UpdateSettings {
                 settings: SettingsView {
+                    automatic_application_enabled: true,
                     reconcile_on_startup: false,
                     ..SettingsView::default()
                 },
@@ -1073,4 +1092,318 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
     let dumped = format!("{about:?}").to_ascii_lowercase();
     assert!(!dumped.contains("argon 4") && !dumped.contains("argon4"));
     assert!(!dumped.contains("phase"));
+}
+
+// ---------------------------------------------------------------------------
+// 1.1.1: automatic application is a real, audited, default-off gate.
+// ---------------------------------------------------------------------------
+
+fn events_of(h: &Harness, token: &str, kind: &str) -> usize {
+    match h
+        .service
+        .handle_with_token(
+            &Request::ListEvents {
+                query: EventQuery {
+                    kind: Some(kind.into()),
+                    ..EventQuery::default()
+                },
+            },
+            &identity(true),
+            Some(token),
+        )
+        .unwrap()
+    {
+        ResponseBody::Events(e) => e.len(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn deny_brand(h: &Harness, token: &str, id: &str) -> u64 {
+    let ResponseBody::Manufacturers(m) = h
+        .service
+        .handle_with_token(&Request::ListManufacturers, &identity(true), Some(token))
+        .unwrap()
+    else {
+        panic!();
+    };
+    h.service
+        .handle_with_token(
+            &Request::SetManufacturerDenied {
+                id: id.into(),
+                denied: true,
+                expected_policy_version: m.policy_version,
+            },
+            &identity(true),
+            Some(token),
+        )
+        .unwrap();
+    m.policy_version + 1
+}
+
+fn apply(h: &Harness, token: &str, version: u64) -> Result<ResponseBody, rustward_ipc::IpcError> {
+    h.service.handle_with_token(
+        &Request::ApplyCompoundPolicy {
+            retroactive: true,
+            expected_policy_version: version,
+        },
+        &identity(true),
+        Some(token),
+    )
+}
+
+#[test]
+fn v111_nothing_is_written_while_automatic_application_is_off() {
+    let h = harness_with("v111-off", true, false);
+    let (token, _) = setup_admin_session(&h.service);
+    let version = deny_brand(&h, &token, "sandisk");
+
+    // Apply, rollback and device recovery are all refused, and say why.
+    let e = apply(&h, &token, version).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+    assert!(
+        e.message.contains("Automatic application is off"),
+        "{}",
+        e.message
+    );
+    let e = h
+        .service
+        .handle_with_token(
+            &Request::RollbackCompoundPolicy,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+
+    // The backend was never reached and Windows policy is untouched.
+    assert_eq!(*h.gpo.apply_calls.lock().unwrap(), 0);
+    assert_eq!(*h.gpo.rollback_calls.lock().unwrap(), 0);
+    assert!(h.gpo.restarted_instances.lock().unwrap().is_empty());
+    assert!(h.pol.0.lock().unwrap().values.is_empty());
+    // No audit record claims a write started.
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_mutation_started"),
+        0
+    );
+}
+
+#[test]
+fn v111_enabling_is_an_audited_administrator_action_and_then_apply_works() {
+    let h = harness_with("v111-on", true, false);
+    let (token, _) = setup_admin_session(&h.service);
+    let version = deny_brand(&h, &token, "sandisk");
+
+    // A standard user cannot flip the switch.
+    let e = h
+        .service
+        .handle_with_token(
+            &Request::UpdateSettings {
+                settings: SettingsView {
+                    automatic_application_enabled: true,
+                    ..SettingsView::default()
+                },
+            },
+            &identity(false),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unauthorized, "{e:?}");
+    assert!(apply(&h, &token, version).is_err());
+
+    h.service
+        .handle_with_token(
+            &Request::UpdateSettings {
+                settings: SettingsView {
+                    automatic_application_enabled: true,
+                    ..SettingsView::default()
+                },
+            },
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap();
+    assert_eq!(events_of(&h, &token, "automatic_application_enabled"), 1);
+
+    apply(&h, &token, version).unwrap();
+    assert_eq!(*h.gpo.apply_calls.lock().unwrap(), 1);
+
+    // Turning it off again is audited and blocks further writes.
+    h.service
+        .handle_with_token(
+            &Request::UpdateSettings {
+                settings: SettingsView::default(),
+            },
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap();
+    assert_eq!(events_of(&h, &token, "automatic_application_disabled"), 1);
+    assert!(
+        h.service
+            .handle_with_token(
+                &Request::RollbackCompoundPolicy,
+                &identity(true),
+                Some(&token)
+            )
+            .is_err()
+    );
+    assert_eq!(*h.gpo.rollback_calls.lock().unwrap(), 0);
+}
+
+fn reopen(h: &Harness) -> AppService {
+    AppService::new(
+        Store::open(&h.db_path, h.clock.clone()).unwrap(),
+        h.clock.clone(),
+        Box::new(h.inv.clone()),
+        AppConfig {
+            backend: BackendKind::WindowsService,
+            allow_synthetic: false,
+            backup_dir: None,
+            database_location: "test".into(),
+            app_version: "1.1.1-test".into(),
+        },
+        &default_policy_state().unwrap(),
+    )
+    .unwrap()
+    .with_policy_source(Box::new(h.pol.clone()))
+    .with_gpo_backend(h.gpo.clone())
+    .with_windows_user_resolver(win_user_present)
+    .with_app_auth(true)
+}
+
+#[test]
+fn v111_startup_only_reports_drift_while_automatic_application_is_off() {
+    let h = harness("v111-drift", true);
+    let (token, _) = setup_admin_session(&h.service);
+    let version = deny_brand(&h, &token, "sandisk");
+    apply(&h, &token, version).unwrap();
+    let applied = *h.gpo.apply_calls.lock().unwrap();
+
+    // The administrator turns automatic application off (startup option on).
+    h.service
+        .handle_with_token(
+            &Request::UpdateSettings {
+                settings: SettingsView {
+                    automatic_application_enabled: false,
+                    reconcile_on_startup: true,
+                    ..SettingsView::default()
+                },
+            },
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap();
+    // Windows policy is cleared behind RustWard's back, then the service restarts.
+    *h.pol.0.lock().unwrap() = PolicySnapshot::default();
+    let reopened = reopen(&h);
+    assert_eq!(reopened.reconcile_startup().unwrap(), "drift_detected");
+    assert_eq!(
+        *h.gpo.apply_calls.lock().unwrap(),
+        applied,
+        "no unattended write"
+    );
+    assert!(h.pol.0.lock().unwrap().values.is_empty());
+}
+
+#[test]
+fn v111_startup_refuses_to_reapply_a_rule_that_now_matches_an_internal_disk() {
+    let h = harness("v111-internal", true);
+    let (token, _) = setup_admin_session(&h.service);
+    let version = deny_brand(&h, &token, "sandisk");
+    let ResponseBody::CompoundPolicyPlan(plan) = apply(&h, &token, version).unwrap() else {
+        panic!();
+    };
+    let applied = *h.gpo.apply_calls.lock().unwrap();
+    let brand_id = plan
+        .compiled
+        .deny_hardware_ids
+        .iter()
+        .find(|i| i.to_ascii_uppercase().starts_with("SCSI\\"))
+        .cloned()
+        .unwrap_or_else(|| plan.compiled.deny_hardware_ids[0].clone());
+
+    // After the approval an internal SATA disk of the denied brand is fitted.
+    {
+        let mut snap = h.inv.0.lock().unwrap();
+        let mut j = serde_json::to_value(&*snap).unwrap();
+        j["devices"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "instance_id": "SCSI\\DISK&VEN_SANDISK&PROD_SDSSDA240G\\INSTANCE-REDACTED-INTERNAL",
+                "parent_instance_id": "PCI\\VEN_8086&DEV_A102\\INSTANCE-REDACTED-AHCI",
+                "class_name": "DiskDrive",
+                "friendly_name": "SanDisk SDSSDA240G",
+                "hardware_ids": [brand_id],
+                "present": true
+            }));
+        *snap = DeviceSnapshot::from_json(&j.to_string()).unwrap();
+    }
+    *h.pol.0.lock().unwrap() = PolicySnapshot::default();
+    let reopened = reopen(&h);
+    assert_eq!(reopened.reconcile_startup().unwrap(), "refused_safety");
+    assert_eq!(
+        *h.gpo.apply_calls.lock().unwrap(),
+        applied,
+        "nothing re-applied"
+    );
+}
+
+#[test]
+fn v111_entries_an_administrator_created_by_hand_are_never_removed() {
+    let h = harness("v111-owner", true);
+    let (token, _) = setup_admin_session(&h.service);
+    // Created in gpedit.msc by an administrator; RustWard never wrote them.
+    let manual = vec![
+        "USBSTOR\\DiskAcme____Recorder________1.00".to_owned(),
+        "SCSI\\DiskAcme____Archive_________".to_owned(),
+        "USB\\VID_0781&PID_5581".to_owned(),
+    ];
+    MockGpo::write_entries(&h.pol.0, &manual, &[], true);
+
+    let version = deny_brand(&h, &token, "sandisk");
+    let ResponseBody::CompoundPolicyPlan(applied) = apply(&h, &token, version).unwrap() else {
+        panic!();
+    };
+    assert!(!applied.compiled.deny_hardware_ids.is_empty());
+    h.service
+        .handle_with_token(
+            &Request::RollbackCompoundPolicy,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap();
+
+    let ResponseBody::CompoundPolicyPlan(after) = h
+        .service
+        .handle_with_token(
+            &Request::GetCompoundPolicyPlan,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap()
+    else {
+        panic!();
+    };
+    for m in &manual {
+        assert!(
+            after
+                .observed
+                .active_denies
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(m)),
+            "{m} was removed: {:?}",
+            after.observed.active_denies
+        );
+    }
+    for own in &applied.compiled.deny_hardware_ids {
+        assert!(
+            !after
+                .observed
+                .active_denies
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(own)),
+            "RustWard's own entry {own} must be removed by rollback"
+        );
+    }
 }

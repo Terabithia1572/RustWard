@@ -24,6 +24,7 @@ pub(crate) use rustward_enforcement::NOT_VALIDATED_BANNER_TR;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustward_core::catalog::{IdentifierKind, ValidatedCatalog};
@@ -176,6 +177,9 @@ pub struct AppService {
     provider: DeviceInstallRestrictionProvider,
     policy_source: Box<dyn PolicySource>,
     gpo_backend: Option<Arc<dyn guided::GpoBackend>>,
+    /// Mirror of `AppSettings::automatic_application_enabled`, readable
+    /// without the state lock. While `false`, no code path changes Windows.
+    automatic_application: AtomicBool,
     windows_user_resolver: fn() -> Option<String>,
     started_ms: i64,
 }
@@ -526,6 +530,7 @@ fn settings_view(s: &AppSettings) -> SettingsView {
         notifications_enabled: s.notifications_enabled,
         audit_retention_days: s.audit_retention_days,
         inventory_refresh_seconds: s.inventory_refresh_seconds,
+        automatic_application_enabled: s.automatic_application_enabled,
         reconcile_on_startup: s.reconcile_on_startup,
         session_idle_timeout_minutes: s.session_idle_timeout_minutes,
         notify_on_blocked: s.notify_on_blocked,
@@ -549,6 +554,7 @@ fn settings_from(v: &SettingsView) -> Result<AppSettings, IpcError> {
         notifications_enabled: v.notifications_enabled,
         audit_retention_days: v.audit_retention_days,
         inventory_refresh_seconds: v.inventory_refresh_seconds,
+        automatic_application_enabled: v.automatic_application_enabled,
         reconcile_on_startup: v.reconcile_on_startup,
         session_idle_timeout_minutes: v.session_idle_timeout_minutes,
         notify_on_blocked: v.notify_on_blocked,
@@ -639,6 +645,11 @@ impl AppService {
             .sync_catalog_if_outdated(initial_state, "rustward-setup")
             .map_err(storage_err)?;
         let started_ms = clock.now_ms();
+        // Unreadable settings fail closed: automatic application stays off.
+        let automatic_application = store
+            .settings()
+            .map(|s| s.automatic_application_enabled)
+            .unwrap_or(false);
         store
             .append_event(&NewEvent {
                 severity: Severity::Info,
@@ -674,6 +685,7 @@ impl AppService {
             provider: DeviceInstallRestrictionProvider,
             policy_source: Box::new(LivePolicySource),
             gpo_backend: None,
+            automatic_application: AtomicBool::new(automatic_application),
             windows_user_resolver: default_windows_user_resolver,
             started_ms,
         })
@@ -2798,9 +2810,47 @@ impl Handler for AppService {
             Request::UpdateSettings { settings } => {
                 let s = settings_from(settings)?;
                 let mut g = self.lock()?;
+                let before = g
+                    .store
+                    .settings()
+                    .map(|p| p.automatic_application_enabled)
+                    .unwrap_or(false);
                 g.store
                     .save_settings(&s, effective_actor)
                     .map_err(storage_err)?;
+                if before != s.automatic_application_enabled {
+                    // Its own audit record: this switch decides whether
+                    // RustWard may change Windows at all.
+                    let (kind, msg) = if s.automatic_application_enabled {
+                        (
+                            "automatic_application_enabled",
+                            "automatic application of Windows policy was ENABLED by an administrator",
+                        )
+                    } else {
+                        (
+                            "automatic_application_disabled",
+                            "automatic application of Windows policy was DISABLED by an administrator",
+                        )
+                    };
+                    g.store
+                        .append_event(&NewEvent {
+                            severity: Severity::Warning,
+                            kind: kind.into(),
+                            device_key: None,
+                            message: format!("{msg} ({effective_actor})"),
+                            simulated: false,
+                            enforcement_state: self.enforcement_state_code().into(),
+                            policy_version: None,
+                            details: serde_json::json!({
+                                "actor": identity.actor(),
+                                "actor_username": effective_actor,
+                                "reconcile_on_startup": s.reconcile_on_startup,
+                            }),
+                        })
+                        .map_err(storage_err)?;
+                }
+                self.automatic_application
+                    .store(s.automatic_application_enabled, Ordering::SeqCst);
                 Ok(ResponseBody::Settings(settings_view(&s)))
             }
             Request::ExportEvents { query, format } => {

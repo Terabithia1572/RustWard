@@ -297,6 +297,54 @@ impl GpoBackend for RealWindowsGpoBackend {
 
 static REAL_WINDOWS_GPO_BACKEND: RealWindowsGpoBackend = RealWindowsGpoBackend;
 
+/// Reason returned by every write while automatic application is off.
+pub(crate) const AUTOMATIC_APPLICATION_OFF: &str = "automatic application is turned off: RustWard does not change Windows policy or devices until an administrator turns it on in Settings";
+
+/// Backend that refuses every operation. It stands in for the real writer
+/// whenever `AppSettings::automatic_application_enabled` is off, so no code
+/// path can reach Windows by forgetting to check the switch.
+#[derive(Debug, Default, Clone, Copy)]
+struct RefusingGpoBackend;
+
+impl GpoBackend for RefusingGpoBackend {
+    fn check_capability(&self) -> Result<(), String> {
+        Err(AUTOMATIC_APPLICATION_OFF.into())
+    }
+    fn apply_compound_policy(
+        &self,
+        _deny_ids: &[String],
+        _allow_ids: &[String],
+        _third_party_denies: &[String],
+        _third_party_allows: &[String],
+        _retroactive: bool,
+    ) -> Result<(), String> {
+        Err(AUTOMATIC_APPLICATION_OFF.into())
+    }
+    fn restore_compound_policy(
+        &self,
+        _third_party_denies: &[String],
+        _third_party_allows: &[String],
+    ) -> Result<(), String> {
+        Err(AUTOMATIC_APPLICATION_OFF.into())
+    }
+    fn restart_device_instance(&self, _instance_id: &str) -> Result<(), String> {
+        Err(AUTOMATIC_APPLICATION_OFF.into())
+    }
+    fn trigger_refresh(&self) {}
+    fn trigger_rescan(&self) {}
+}
+
+static REFUSING_GPO_BACKEND: RefusingGpoBackend = RefusingGpoBackend;
+
+fn automatic_application_off_text() -> TextTrEn {
+    TextTrEn {
+        tr: "Otomatik uygulama kapalı: RustWard, bir yönetici Ayarlar'dan açana kadar Windows politikasını veya cihazları değiştirmez. Bu sırada RustWard yalnızca gözlemler, doğrular ve kaydeder; politika değişikliğini yönetici Grup İlkesi Düzenleyicisi (gpedit.msc) ile kendisi yapabilir.".into(),
+        en: "Automatic application is off: RustWard does not change Windows policy or devices until an administrator turns it on in Settings. Meanwhile RustWard only observes, verifies and audits; an administrator can make policy changes in the Group Policy Editor (gpedit.msc).".into(),
+    }
+}
+
+/// Whether a Windows policy entry was written by RustWard and may
+/// therefore be changed or removed by it.
 fn is_rustward_managed_entry(
     entry: &str,
     plan: &CompoundPolicyPlanView,
@@ -341,27 +389,11 @@ fn is_rustward_managed_entry(
     {
         return true;
     }
-    let upper = entry.trim().to_ascii_uppercase();
-    if upper.starts_with("USBSTOR\\") || upper.starts_with("SCSI\\DISK") {
-        return true;
-    }
-    if upper.starts_with("USB\\") {
-        return v.catalog.catalog().brands.iter().any(|b| {
-            b.identifiers.iter().any(|i| {
-                let val = i.value.trim().to_ascii_uppercase();
-                !val.is_empty()
-                    && match i.kind {
-                        rustward_core::catalog::IdentifierKind::UsbVid => {
-                            let needle = format!("VID_{val}");
-                            upper.contains(&needle)
-                        }
-                        rustward_core::catalog::IdentifierKind::InquiryVendor => {
-                            val.len() >= 4 && upper.contains(&val)
-                        }
-                    }
-            })
-        });
-    }
+    // Ownership is decided only by what RustWard recorded writing (the plan,
+    // the last approved revision, the per-device lists). An entry that merely
+    // looks like a storage identifier (`USBSTOR\…`, `SCSI\Disk…`,
+    // `USB\VID_…`) may have been created by an administrator in gpedit.msc
+    // and is preserved, never deleted.
     false
 }
 
@@ -419,14 +451,57 @@ impl AppService {
         self.policy_source.name() == "windows_registry_read_only"
     }
 
+    /// Whether an administrator has turned automatic application on.
+    pub(crate) fn automatic_application_on(&self) -> bool {
+        self.automatic_application
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The only way to obtain a backend that can change Windows. While
+    /// automatic application is off it returns a backend that refuses
+    /// everything, so every caller fails closed.
     fn effective_gpo_backend(&self) -> Option<&dyn GpoBackend> {
-        if let Some(ref custom) = self.gpo_backend {
+        let candidate: Option<&dyn GpoBackend> = if let Some(ref custom) = self.gpo_backend {
             Some(custom.as_ref())
         } else if self.is_live_windows() {
             Some(&REAL_WINDOWS_GPO_BACKEND)
         } else {
             None
+        };
+        match candidate {
+            Some(_) if !self.automatic_application_on() => Some(&REFUSING_GPO_BACKEND),
+            other => other,
         }
+    }
+
+    /// Last line of defence before a write: refuse when any deny identifier
+    /// also matches a connected disk that is not provably USB-attached, or
+    /// when there is no inventory to check against.
+    fn refuse_internal_disk_matches(&self, deny_ids: &[String]) -> Result<(), String> {
+        if deny_ids.is_empty() {
+            return Ok(());
+        }
+        let devices = {
+            let g = self.lock().map_err(|e| e.message)?;
+            g.last.as_ref().map(|s| s.devices.clone())
+        };
+        let Some(devices) = devices.filter(|d| !d.is_empty()) else {
+            return Err(
+                "no device inventory is available, so the internal-disk safety check cannot run"
+                    .into(),
+            );
+        };
+        let hits = rustward_enforcement::compound_policy::internal_disk_exclusions(
+            &devices,
+            deny_ids.iter(),
+        );
+        if let Some(h) = hits.first() {
+            return Err(format!(
+                "deny identifier {} also matches the non-USB disk \"{}\"",
+                h.deny_id, h.disk_name
+            ));
+        }
+        Ok(())
     }
 
     /// Verifies that the Local Group Policy COM API and policy store are functional.
@@ -434,6 +509,9 @@ impl AppService {
         let Some(backend) = self.effective_gpo_backend() else {
             return Err(blocker());
         };
+        if !self.automatic_application_on() {
+            return Err(automatic_application_off_text());
+        }
         if let Err(e) = backend.check_capability() {
             return Err(TextTrEn {
                 tr: format!(
@@ -1095,6 +1173,10 @@ impl AppService {
                     )?;
                 }
 
+                self.refuse_internal_disk_matches(std::slice::from_ref(&hwid))
+                    .map_err(|e| {
+                        IpcError::new(ErrorCode::ValidationFailed, format!("refused: {e}"))
+                    })?;
                 let mut deny_ids = vec![hwid.clone()];
                 if let Ok(cap) = &captured {
                     let observed = extract_observed_policy(&cap.values);
@@ -1923,6 +2005,52 @@ impl AppService {
             return Ok("already_in_sync".into());
         }
 
+        if !self.automatic_application_on() {
+            // Detect and record the difference; never write unattended.
+            let mut g = self.lock()?;
+            g.startup_reconcile_status = Some("drift_detected".into());
+            let _ = self.session_event(
+                &mut g,
+                Severity::Warning,
+                "startup_policy_drift_detected",
+                format!(
+                    "Windows Group Policy differs from approved revision {}; nothing was changed because automatic application is off",
+                    approved.revision_id
+                ),
+                serde_json::json!({
+                    "computer_name": computer_name,
+                    "policy_revision": approved.revision_id,
+                    "actor_username": "system_startup",
+                    "windows_user": windows_user,
+                    "enforcement_outcome": "drift_detected_not_changed",
+                }),
+            );
+            return Ok("drift_detected".into());
+        }
+
+        // An unattended write must never target a non-USB disk. The stored
+        // identifiers were approved earlier; hardware may have changed.
+        let _ = self.refresh_inventory();
+        if let Err(reason) = self.refuse_internal_disk_matches(&approved.deny_ids) {
+            let msg = format!("startup re-application refused: {reason}");
+            let mut g = self.lock()?;
+            g.startup_reconcile_status = Some("refused_safety".into());
+            let _ = self.session_event(
+                &mut g,
+                Severity::Critical,
+                "startup_reconcile_refused",
+                msg,
+                serde_json::json!({
+                    "computer_name": computer_name,
+                    "policy_revision": approved.revision_id,
+                    "actor_username": "system_startup",
+                    "windows_user": windows_user,
+                    "enforcement_outcome": "reconcile_refused_safety",
+                }),
+            );
+            return Ok("refused_safety".into());
+        }
+
         if let Err(e) = backend.check_capability() {
             let msg = format!("startup GPO capability check failed: {e}");
             let mut g = self.lock()?;
@@ -2317,6 +2445,10 @@ impl AppService {
 
         // Every reason the system is not in a verified protection state.
         let mut blockers = Vec::new();
+        if self.is_live_windows() && !self.automatic_application_on() {
+            let t = automatic_application_off_text();
+            blockers.push(blocker("automatic_application_off", "action", t.tr, t.en));
+        }
         if !self.is_live_windows() {
             blockers.push(blocker(
                 "automatic_apply_blocked",
