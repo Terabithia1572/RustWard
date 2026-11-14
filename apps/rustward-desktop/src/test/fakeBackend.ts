@@ -798,9 +798,8 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
               is_synchronized: true,
             },
             safety_checklist: [
-              "Disk 0 / VMware Virtual NVMe Disk (C:) sistem diski koruma altında — GPO kapsamı dışında",
-              "USB Klavye, Fare ve Giriş Aygıtları (HID) koruma altında — GPO kapsamı dışında",
-              "Yalnızca doğrulanmış USBSTOR depolama donanım kimlikleri hedeflenir",
+              "Dahili disk kural kapsamı dışında: EXAMPLE NVMe SSD — hiçbir engelleme kimliği bu diskle eşleşmiyor",
+              "Klavye, fare ve giriş aygıtları (HID) hedeflenmez: yalnızca USBSTOR ve USB depolama SCSI disk kimlikleri kullanılır",
               "Geniş kapsamlı DiskDrive sınıfı engelleme uygulanmaz",
             ],
             can_apply: true,

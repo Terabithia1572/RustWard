@@ -971,11 +971,17 @@ mod tests {
         assert!(GpoPolicyWriter::restart_device_instance("NVME\\DiskVMware_Virtual_NVMe").is_err());
         assert!(GpoPolicyWriter::restart_device_instance("HID\\VID_046D&PID_C077").is_err());
         assert!(GpoPolicyWriter::restart_device_instance("USBSTOR\\Disk;calc.exe").is_err());
-        assert!(
+        // A well-formed USB storage instance ID passes validation. The
+        // command itself is deliberately not executed from a unit test: on
+        // Windows it would run pnputil against the build machine. Off
+        // Windows, the platform error proves validation was passed.
+        #[cfg(not(windows))]
+        assert_eq!(
             GpoPolicyWriter::restart_device_instance(
                 "USBSTOR\\Disk&Ven_VendorC&Prod_ProductCode&Rev_3.20\\0123456789"
             )
-            .is_ok()
+            .unwrap_err(),
+            "pnputil requires Windows"
         );
     }
 

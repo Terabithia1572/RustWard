@@ -995,6 +995,8 @@ export interface CompoundPolicyPlanView {
   observed: ObservedWindowsPolicy;
   diff: CompoundPolicyDiff;
   safety_checklist: string[];
+  /** Deny identifiers left out because they would match a connected internal disk. */
+  internal_disk_exclusions?: { deny_id: string; disk_name: string }[];
   can_apply: boolean;
   blocker_reason?: TextTrEn | null;
   is_applied: boolean;

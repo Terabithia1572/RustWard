@@ -281,8 +281,13 @@ pub struct CompoundPolicyPlanView {
     pub observed: ObservedWindowsPolicy,
     /// Calculated diff between compiled and observed policy.
     pub diff: CompoundPolicyDiff,
-    /// Verified safety assurances (internal NVMe disk and HID peripherals protection).
+    /// Safety notes computed from the device inventory (internal disks found,
+    /// identifiers left out, device classes that are never targeted).
     pub safety_checklist: Vec<String>,
+    /// Deny identifiers left out because they would match a connected
+    /// non-USB (internal) disk.
+    #[serde(default)]
+    pub internal_disk_exclusions: Vec<InternalDiskExclusion>,
     /// Whether this compound policy can be applied to Windows.
     pub can_apply: bool,
     /// Reason if application is blocked.
@@ -363,6 +368,93 @@ pub fn extract_observed_policy(snapshot: &PolicySnapshot) -> ObservedWindowsPoli
         raw_gpo_present,
         fingerprint,
     }
+}
+
+/// Disk setup class GUID.
+const DISK_DRIVE_CLASS: &str = "{4d36e967-e325-11ce-bfc1-08002be10318}";
+
+/// A deny identifier that was **left out** of the compiled policy because it
+/// would also match a connected disk that is not attached through USB.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalDiskExclusion {
+    /// The deny identifier that was not emitted.
+    pub deny_id: String,
+    /// Name of the non-USB disk it would have matched (no serial number).
+    pub disk_name: String,
+}
+
+/// Whether the record is provably attached through USB.
+fn is_usb_attached(dev: &DeviceRecord) -> bool {
+    let parent_is_usb = dev.parent_instance_id.as_deref().is_some_and(|p| {
+        let p = p.trim().to_ascii_uppercase();
+        p.starts_with("USB\\") || p.starts_with("USBSTOR\\")
+    });
+    dev.enumerator_name() == "USBSTOR"
+        || dev.service_is("USBSTOR")
+        || dev.service_is("UASPStor")
+        || parent_is_usb
+}
+
+/// Connected disks that are **not** provably USB-attached: internal SATA,
+/// NVMe, SAS, RAID and virtual disks. A disk whose attachment cannot be
+/// proven (missing parent) is treated as internal, which is the safe side.
+#[must_use]
+pub fn present_non_usb_disks(inventory: &[DeviceRecord]) -> Vec<&DeviceRecord> {
+    inventory
+        .iter()
+        .filter(|d| d.present != Some(false))
+        .filter(|d| {
+            d.class_is(DISK_DRIVE_CLASS)
+                || d.class_name
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("DiskDrive"))
+        })
+        .filter(|d| !is_usb_attached(d))
+        .collect()
+}
+
+fn disk_display_name(dev: &DeviceRecord) -> String {
+    dev.friendly_name
+        .clone()
+        .or_else(|| dev.description.clone())
+        .unwrap_or_else(|| "disk".to_owned())
+}
+
+/// Deny identifiers that Windows would also match against a connected
+/// non-USB disk. Windows compares a deny entry with every hardware ID and
+/// compatible ID of a device (case-insensitive), so a vendor-level entry such
+/// as `SCSI\DiskKINGSTON` also matches an internal Kingston SATA SSD. With
+/// the retroactive option that would target the system or data disk.
+#[must_use]
+pub fn internal_disk_exclusions<'a, I>(
+    inventory: &[DeviceRecord],
+    deny_ids: I,
+) -> Vec<InternalDiskExclusion>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let disks = present_non_usb_disks(inventory);
+    let mut out = Vec::new();
+    for id in deny_ids {
+        let wanted = id.trim();
+        if wanted.is_empty() {
+            continue;
+        }
+        for d in &disks {
+            if d.hardware_ids
+                .iter()
+                .chain(d.compatible_ids.iter())
+                .any(|h| h.trim().eq_ignore_ascii_case(wanted))
+            {
+                out.push(InternalDiskExclusion {
+                    deny_id: wanted.to_ascii_uppercase(),
+                    disk_name: disk_display_name(d),
+                });
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Identifies matching technical hardware IDs for a catalog brand.
@@ -525,6 +617,16 @@ fn resolve_brand_hardware_ids(
             ids.insert(gpo_upper);
             has_lab_verified = true;
         }
+    }
+
+    // Never keep an identifier that also matches a connected internal disk.
+    let all_ids: Vec<String> = ids.iter().cloned().collect();
+    for excluded in internal_disk_exclusions(inventory, all_ids.iter()) {
+        ids.remove(&excluded.deny_id);
+        notes = Some(format!(
+            "{} kimliği dahili diskle ({}) de eşleştiği için kurala alınmadı; bu markanın UASP/SCSI üzerinden bağlanan cihazları bu bilgisayarda engellenmez.",
+            excluded.deny_id, excluded.disk_name
+        ));
     }
 
     let coverage = if ids.is_empty() {
@@ -912,7 +1014,33 @@ pub fn compile_compound_policy(
         }
     }
 
-    let deny_list: Vec<String> = planned_denies.into_iter().collect();
+    // Final guard over every source of deny identifiers (brands and device
+    // overrides): an identifier that Windows would also match against a
+    // connected non-USB disk is never emitted.
+    let candidate_denies: Vec<String> = planned_denies.into_iter().collect();
+    let mut internal_disk_exclusions_found =
+        internal_disk_exclusions(inventory, candidate_denies.iter());
+    // Identifiers already dropped per brand are reported as well.
+    let brand_level: Vec<String> = inner_catalog
+        .brands
+        .iter()
+        .flat_map(|b| b.identifiers.iter())
+        .filter(|i| i.kind == IdentifierKind::InquiryVendor)
+        .filter_map(|i| vendor_level_hardware_id(StorageIdNamespace::Scsi, "Disk", &i.value).ok())
+        .collect();
+    for e in internal_disk_exclusions(inventory, brand_level.iter()) {
+        if !internal_disk_exclusions_found.contains(&e) {
+            internal_disk_exclusions_found.push(e);
+        }
+    }
+    let deny_list: Vec<String> = candidate_denies
+        .into_iter()
+        .filter(|id| {
+            !internal_disk_exclusions_found
+                .iter()
+                .any(|e| e.deny_id.eq_ignore_ascii_case(id))
+        })
+        .collect();
     let allow_list: Vec<String> = planned_allows.into_iter().collect();
 
     // Fingerprint calculation
@@ -1019,14 +1147,32 @@ pub fn compile_compound_policy(
         is_synchronized,
     };
 
-    // Construct safety checklist ensuring Disk 0 (NVMe) and HID devices are protected
-    let safety_checklist = vec![
-        "Disk 0 / VMware Virtual NVMe Disk (C:) sistem diski koruma altında — GPO kapsamı dışında"
+    // Safety checklist computed from the real inventory (never a fixed claim).
+    let mut safety_checklist: Vec<String> = Vec::new();
+    let non_usb_disks = present_non_usb_disks(inventory);
+    if non_usb_disks.is_empty() {
+        safety_checklist.push(
+            "Envanterde USB dışı (dahili) disk görülmedi: dahili disk denetimi yapılamadı; uygulamadan önce envanteri yenileyin."
+                .into(),
+        );
+    }
+    for d in &non_usb_disks {
+        safety_checklist.push(format!(
+            "Dahili disk kural kapsamı dışında: {} — hiçbir engelleme kimliği bu diskle eşleşmiyor",
+            disk_display_name(d)
+        ));
+    }
+    for e in &internal_disk_exclusions_found {
+        safety_checklist.push(format!(
+            "UYARI: {} kimliği dahili diskle ({}) eşleştiği için kurala alınmadı; bu markanın UASP/SCSI bağlantılı cihazları bu bilgisayarda engellenmez",
+            e.deny_id, e.disk_name
+        ));
+    }
+    safety_checklist.push(
+        "Klavye, fare ve giriş aygıtları (HID) hedeflenmez: yalnızca USBSTOR ve USB depolama SCSI disk kimlikleri kullanılır"
             .into(),
-        "USB Klavye, Fare ve Giriş Aygıtları (HID) koruma altında — GPO kapsamı dışında".into(),
-        "Yalnızca doğrulanmış USBSTOR depolama donanım kimlikleri hedeflenir".into(),
-        "Geniş kapsamlı DiskDrive sınıfı engelleme uygulanmaz".into(),
-    ];
+    );
+    safety_checklist.push("Geniş kapsamlı DiskDrive sınıfı engelleme uygulanmaz".into());
 
     let can_apply = (!deny_list.is_empty() || !observed.active_denies.is_empty()) && !has_conflict;
 
@@ -1053,6 +1199,7 @@ pub fn compile_compound_policy(
         observed,
         diff,
         safety_checklist,
+        internal_disk_exclusions: internal_disk_exclusions_found,
         can_apply,
         blocker_reason,
         is_applied,
@@ -1163,17 +1310,13 @@ mod tests {
         assert_eq!(tubitak.identity_coverage, IdentityCoverage::Unknown);
         assert!(tubitak.hardware_ids.is_empty());
 
-        // Plan safety checklist covers NVMe C: disk and HID devices
+        // The safety checklist is computed and names HID devices as never targeted.
         assert!(
             plan.safety_checklist
                 .iter()
-                .any(|s| s.contains("NVMe Disk (C:)"))
+                .any(|s| s.contains("Klavye, fare"))
         );
-        assert!(
-            plan.safety_checklist
-                .iter()
-                .any(|s| s.contains("Klavye, Fare"))
-        );
+        assert!(plan.internal_disk_exclusions.is_empty());
     }
 
     #[test]
@@ -1729,6 +1872,228 @@ mod tests {
         assert_eq!(
             kingston_view2.device_outcome,
             DeviceOutcomeStatus::InstallationDenied
+        );
+    }
+}
+
+#[cfg(test)]
+mod internal_disk_guard_tests {
+    use super::*;
+    use rustward_core::catalog::ManufacturerCatalog;
+    use rustward_core::policy::{BrandRule, PolicyMode, WorkstationPolicy};
+
+    fn catalog() -> ValidatedCatalog {
+        let raw: ManufacturerCatalog =
+            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json"))
+                .unwrap();
+        ValidatedCatalog::validate(raw).unwrap()
+    }
+
+    /// Target policy: Kingston and Seagate explicitly denied.
+    fn deny_kingston_seagate(catalog: &ValidatedCatalog) -> ValidatedPolicy {
+        let rule = |id: &str| BrandRule {
+            brand_id: id.into(),
+            enabled: true,
+            note: None,
+        };
+        ValidatedPolicy::validate(
+            WorkstationPolicy {
+                schema_version: 1,
+                workstation_id: "PC-01".into(),
+                policy_version: 1,
+                mode: PolicyMode::DryRun,
+                catalog_version: catalog.catalog().catalog_version.clone(),
+                allowed_brands: vec![rule("sandisk")],
+                denied_brands: vec![rule("kingston"), rule("seagate")],
+                denied_devices: vec![],
+                allowed_devices: vec![],
+            },
+            catalog,
+        )
+        .unwrap()
+    }
+
+    fn disk(
+        instance: &str,
+        hardware_ids: &[&str],
+        enumerator: &str,
+        service: &str,
+        parent: Option<&str>,
+        name: &str,
+    ) -> DeviceRecord {
+        DeviceRecord {
+            instance_id: instance.into(),
+            hardware_ids: hardware_ids.iter().map(|s| (*s).to_string()).collect(),
+            compatible_ids: vec!["SCSI\\Disk".into(), "SCSI\\RAW".into()],
+            class_guid: Some(DISK_DRIVE_CLASS.into()),
+            class_name: Some("DiskDrive".into()),
+            enumerator: Some(enumerator.into()),
+            service: Some(service.into()),
+            inf_manufacturer: None,
+            friendly_name: Some(name.into()),
+            description: Some("Disk drive".into()),
+            bus_reported_description: None,
+            parent_instance_id: parent.map(str::to_owned),
+            present: Some(true),
+            problem_code: None,
+        }
+    }
+
+    /// An internal Kingston SATA SSD as Windows reports it behind AHCI: the
+    /// model string "KINGSTON SA400S37240G" becomes vendor `KINGSTON`.
+    fn internal_kingston_sata() -> DeviceRecord {
+        disk(
+            "SCSI\\DISK&VEN_KINGSTON&PROD_SA400S37240G\\4&INTERNAL&0&000000",
+            &[
+                "SCSI\\DiskKINGSTONSA400S37240G____SBFK",
+                "SCSI\\DiskKINGSTONSA400S37240G____",
+                "SCSI\\DiskKINGSTON",
+                "SCSI\\KINGSTONSA400S37240G____S",
+                "GenDisk",
+            ],
+            "SCSI",
+            "disk",
+            Some("PCI\\VEN_8086&DEV_A102&SUBSYS_00000000&REV_31\\3&11583659&0&B8"),
+            "KINGSTON SA400S37240G",
+        )
+    }
+
+    #[test]
+    fn brand_deny_never_targets_an_internal_disk_of_the_same_vendor() {
+        let cat = catalog();
+        let pol = deny_kingston_seagate(&cat);
+        let inventory = [internal_kingston_sata()];
+
+        // Without the internal disk the vendor-level SCSI ID is part of the plan.
+        let without = compile_compound_policy(&pol, &cat, &[], None, true);
+        assert!(
+            without
+                .compiled
+                .deny_hardware_ids
+                .iter()
+                .any(|id| id == "SCSI\\DISKKINGSTON"),
+            "{:?}",
+            without.compiled.deny_hardware_ids
+        );
+
+        let plan = compile_compound_policy(&pol, &cat, &inventory, None, true);
+        // No emitted deny ID matches any hardware ID of the internal disk.
+        for id in &plan.compiled.deny_hardware_ids {
+            assert!(
+                !inventory[0]
+                    .hardware_ids
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(id)),
+                "deny ID {id} matches the internal disk"
+            );
+        }
+        // The USB-only namespace rule for the same brand stays.
+        assert!(
+            plan.compiled
+                .deny_hardware_ids
+                .iter()
+                .any(|id| id == "USBSTOR\\DISKKINGSTON")
+        );
+        // The exclusion is reported, not silent.
+        assert_eq!(plan.internal_disk_exclusions.len(), 1);
+        assert_eq!(
+            plan.internal_disk_exclusions[0].deny_id,
+            "SCSI\\DISKKINGSTON"
+        );
+        assert!(
+            plan.safety_checklist
+                .iter()
+                .any(|s| s.starts_with("UYARI") && s.contains("KINGSTON SA400S37240G"))
+        );
+        let kingston = plan
+            .manufacturers
+            .iter()
+            .find(|m| m.brand_id == "kingston")
+            .unwrap();
+        assert!(
+            !kingston
+                .hardware_ids
+                .iter()
+                .any(|h| h == "SCSI\\DISKKINGSTON")
+        );
+    }
+
+    #[test]
+    fn usb_attached_disks_of_a_denied_brand_are_still_targeted() {
+        let cat = catalog();
+        let pol = deny_kingston_seagate(&cat);
+        // A Kingston UASP enclosure: SCSI namespace, but its parent is USB.
+        let uasp = disk(
+            "SCSI\\DISK&VEN_KINGSTON&PROD_XS1000\\7&USBCHILD&0&000000",
+            &[
+                "SCSI\\DiskKINGSTONXS1000__________1.00",
+                "SCSI\\DiskKINGSTON",
+            ],
+            "SCSI",
+            "disk",
+            Some("USB\\VID_0951&PID_176B\\SERIAL-REDACTED"),
+            "KINGSTON XS1000 SCSI Disk Device",
+        );
+        let plan = compile_compound_policy(&pol, &cat, &[uasp], None, true);
+        assert!(plan.internal_disk_exclusions.is_empty());
+        assert!(
+            plan.compiled
+                .deny_hardware_ids
+                .iter()
+                .any(|id| id == "SCSI\\DISKKINGSTON")
+        );
+    }
+
+    #[test]
+    fn a_disk_with_unproven_attachment_is_treated_as_internal() {
+        let cat = catalog();
+        let pol = deny_kingston_seagate(&cat);
+        let mut unknown = internal_kingston_sata();
+        unknown.parent_instance_id = None;
+        let plan = compile_compound_policy(&pol, &cat, &[unknown], None, true);
+        assert_eq!(plan.internal_disk_exclusions.len(), 1);
+    }
+
+    #[test]
+    fn disconnected_records_do_not_exclude_anything() {
+        let cat = catalog();
+        let pol = deny_kingston_seagate(&cat);
+        let mut gone = internal_kingston_sata();
+        gone.present = Some(false);
+        let plan = compile_compound_policy(&pol, &cat, &[gone], None, true);
+        assert!(plan.internal_disk_exclusions.is_empty());
+    }
+
+    #[test]
+    fn checklist_lists_real_disks_and_makes_no_fixed_claim() {
+        let cat = catalog();
+        let pol = deny_kingston_seagate(&cat);
+        let nvme = disk(
+            "SCSI\\DISK&VEN_NVME&PROD_EXAMPLE_SSD\\5&INTERNAL&0&000000",
+            &[
+                "SCSI\\DiskNVMe____EXAMPLE_SSD_____1.0_",
+                "SCSI\\DiskNVMe____",
+            ],
+            "SCSI",
+            "disk",
+            Some("PCI\\VEN_144D&DEV_A808\\4&EXAMPLE&0&0008"),
+            "EXAMPLE NVMe SSD",
+        );
+        let plan = compile_compound_policy(&pol, &cat, &[nvme], None, true);
+        assert!(
+            plan.safety_checklist
+                .iter()
+                .any(|s| s.contains("EXAMPLE NVMe SSD") && s.contains("kapsamı dışında"))
+        );
+        assert!(!plan.safety_checklist.iter().any(|s| s.contains("VMware")));
+
+        // No inventory: the checklist says the check could not be made.
+        let empty = compile_compound_policy(&pol, &cat, &[], None, true);
+        assert!(
+            empty
+                .safety_checklist
+                .iter()
+                .any(|s| s.contains("dahili disk denetimi yapılamadı"))
         );
     }
 }
