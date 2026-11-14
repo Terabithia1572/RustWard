@@ -40,10 +40,10 @@ pub mod device_notify;
 pub mod event_log;
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub mod policy_reader;
+pub mod gpo_writer;
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub mod gpo_writer;
+pub mod policy_reader;
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod service_host;

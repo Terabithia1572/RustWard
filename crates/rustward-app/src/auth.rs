@@ -118,7 +118,12 @@ impl AuthManager {
     }
 
     /// Prunes expired sessions, locks idle sessions, and returns current token's index if found.
-    fn sync_and_find_token(&mut self, token: Option<&str>, idle_minutes: u32, now_ms: i64) -> Option<usize> {
+    fn sync_and_find_token(
+        &mut self,
+        token: Option<&str>,
+        idle_minutes: u32,
+        now_ms: i64,
+    ) -> Option<usize> {
         let idle_ms = i64::from(idle_minutes.clamp(1, 240)) * 60_000;
         self.sessions.retain(|s| now_ms < s.expires_at_ms);
         self.exit_nonces.retain(|n| now_ms < n.expires_ms);
@@ -166,7 +171,11 @@ impl AuthManager {
     }
 
     pub fn record_exit_failure(&mut self, now_ms: i64) -> Option<u64> {
-        if self.exit_fail_bucket.locked_until_ms.is_some_and(|u| now_ms >= u) {
+        if self
+            .exit_fail_bucket
+            .locked_until_ms
+            .is_some_and(|u| now_ms >= u)
+        {
             self.exit_fail_bucket.failures = 0;
             self.exit_fail_bucket.locked_until_ms = None;
         }
@@ -267,7 +276,11 @@ impl AuthManager {
     }
 
     /// Issues a brand-new 256-bit opaque session token for `user`.
-    pub fn issue_session(&mut self, user: &AppUserRecord, now_ms: i64) -> Result<(Zeroizing<String>, i64), String> {
+    pub fn issue_session(
+        &mut self,
+        user: &AppUserRecord,
+        now_ms: i64,
+    ) -> Result<(Zeroizing<String>, i64), String> {
         let token = generate_random_hex_token(OPAQUE_TOKEN_BYTES)?;
         let expires_at_ms = now_ms.saturating_add(SESSION_ABSOLUTE_TTL_MS);
         while self.sessions.len() >= MAX_ACTIVE_SESSIONS {
@@ -308,7 +321,12 @@ impl AuthManager {
     }
 
     /// Locks the specified session token immediately while preserving identity display.
-    pub fn lock_token(&mut self, token: Option<&str>, idle_minutes: u32, now_ms: i64) -> Option<String> {
+    pub fn lock_token(
+        &mut self,
+        token: Option<&str>,
+        idle_minutes: u32,
+        now_ms: i64,
+    ) -> Option<String> {
         let idx = self.sync_and_find_token(token, idle_minutes, now_ms)?;
         let rec = &mut self.sessions[idx];
         rec.locked = true;
@@ -375,9 +393,8 @@ impl AuthManager {
         if let Some(secs) = self.unknown_bucket_locked_seconds(client_bucket, now_ms) {
             return Ok(AuthAttemptOutcome::Locked {
                 username: username.trim().to_owned(),
-                locked_until_ms: now_ms.saturating_add(
-                    i64::try_from(secs).unwrap_or(300).saturating_mul(1000),
-                ),
+                locked_until_ms: now_ms
+                    .saturating_add(i64::try_from(secs).unwrap_or(300).saturating_mul(1000)),
                 failed_attempts: MAX_AUTH_FAILURES,
             });
         }
@@ -522,7 +539,10 @@ mod tests {
             &key.to_ascii_lowercase().replace('-', " "),
             &sealed
         ));
-        assert!(!verify_recovery_key_against_sealed("RWREC-WRONG-WRONG-WRONG-WRONG-WRONG", &sealed));
+        assert!(!verify_recovery_key_against_sealed(
+            "RWREC-WRONG-WRONG-WRONG-WRONG-WRONG",
+            &sealed
+        ));
         assert!(constant_time_str_eq("abc123", "abc123"));
         assert!(!constant_time_str_eq("abc123", "abc124"));
         Ok(())

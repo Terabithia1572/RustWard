@@ -116,11 +116,7 @@ mod tests {
         assert!(WXS.contains("System.AppUserModel.ID"));
         assert!(WXS.contains("Terabithia.RustWard.Desktop"));
         assert_eq!(WXS.matches("<RegistryValue").count(), 1);
-        for forbidden in [
-            "DeviceInstall",
-            "Restrictions",
-            "DenyDeviceClasses",
-        ] {
+        for forbidden in ["DeviceInstall", "Restrictions", "DenyDeviceClasses"] {
             assert!(!WXS.contains(forbidden), "{forbidden}");
         }
     }

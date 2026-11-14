@@ -46,7 +46,8 @@ pub fn seal_machine_secret(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     {
         let mut input = plaintext.to_vec();
         let data_in = CRYPT_INTEGER_BLOB {
-            cbData: u32::try_from(input.len()).map_err(|_| "secret too large for DPAPI".to_owned())?,
+            cbData: u32::try_from(input.len())
+                .map_err(|_| "secret too large for DPAPI".to_owned())?,
             pbData: if input.is_empty() {
                 ptr::null_mut()
             } else {

@@ -43,7 +43,11 @@ pub struct PollSummary {
 #[must_use]
 pub fn format_toast(item: &NotificationItemView, language: &str) -> ToastMessage {
     let use_en = language.eq_ignore_ascii_case("en");
-    let raw_title = if use_en { &item.title_en } else { &item.title_tr };
+    let raw_title = if use_en {
+        &item.title_en
+    } else {
+        &item.title_tr
+    };
     let body = if use_en {
         item.body_en.clone()
     } else {
@@ -294,7 +298,10 @@ mod tests {
         assert_eq!(sum1.shown, 2);
         assert_eq!(sum1.suppressed, 1);
         assert_eq!(sum1.latest_event_id, 13);
-        assert_eq!(engine.presenter().shown[0].title, "RustWard — USB Engellendi");
+        assert_eq!(
+            engine.presenter().shown[0].title,
+            "RustWard — USB Engellendi"
+        );
         assert!(!engine.presenter().shown[0].is_warning);
         // Never allow an unverified warning to display "Engellendi".
         assert!(engine.presenter().shown[1].is_warning);

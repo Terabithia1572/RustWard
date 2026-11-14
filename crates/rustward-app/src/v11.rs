@@ -84,10 +84,9 @@ pub(crate) fn compute_dashboard_protection(
                     m.device_outcome,
                     DeviceOutcomeStatus::Accessible | DeviceOutcomeStatus::Unknown
                 )
-        }) || p
-            .manufacturers
-            .iter()
-            .any(|m| m.windows_policy == rustward_enforcement::compound_policy::WindowsPolicyStatus::Conflict)
+        }) || p.manufacturers.iter().any(|m| {
+            m.windows_policy == rustward_enforcement::compound_policy::WindowsPolicyStatus::Conflict
+        })
     });
 
     let real_denials_observed = windows_protection.denied_now > 0
@@ -100,79 +99,85 @@ pub(crate) fn compute_dashboard_protection(
     let denied_id_count = compound_plan.map_or(0, |p| p.observed.active_denies.len());
     let _ = v;
 
-    let (protection_category, protection_detail_tr, protection_detail_en, protection_verified, not_validated_banner) =
-        if (real_denials_observed || has_active_gpo_denies) && any_conflict_or_unblocked_deny
-        {
-            (
-                "protection_partial".to_owned(),
-                format!(
-                    "Windows Grup İlkesi etkin ({denied_id_count} kural), ancak bağlı bazı reddedilen USB aygıtları için yeniden bağlama veya çakışma giderme gerekiyor."
-                ),
-                format!(
-                    "Windows Group Policy is active ({denied_id_count} rules), though some connected denied USB devices need reconnection or conflict resolution."
-                ),
-                windows_protection.denied_now > 0,
-                None,
-            )
-        } else if real_denials_observed {
-            (
-                "protection_active".to_owned(),
-                format!(
-                    "Windows engelleme politikası aktif ve doğrulandı: {} bağlı USB aygıtının kurulumu PnP Kod 28 ile engellendi.",
-                    windows_protection.denied_now
-                ),
-                format!(
-                    "Windows blocking policy is active and verified: {} connected USB device(s) denied installation with PnP Code 28.",
-                    windows_protection.denied_now
-                ),
-                true,
-                None,
-            )
-        } else if has_active_gpo_denies && plan_synchronized {
-            (
-                "policy_applied_no_target".to_owned(),
-                format!(
-                    "Windows Grup İlkesi uygulandı ve güncel ({denied_id_count} donanım kimliği engelli); şu anda bağlı engelli USB depolama aygıtı yok."
-                ),
-                format!(
-                    "Windows Group Policy is applied and synchronized ({denied_id_count} hardware IDs blocked); no denied USB storage device is currently attached."
-                ),
-                true,
-                None,
-            )
-        } else if has_active_gpo_denies {
-            (
+    let (
+        protection_category,
+        protection_detail_tr,
+        protection_detail_en,
+        protection_verified,
+        not_validated_banner,
+    ) = if (real_denials_observed || has_active_gpo_denies) && any_conflict_or_unblocked_deny {
+        (
+            "protection_partial".to_owned(),
+            format!(
+                "Windows Grup İlkesi etkin ({denied_id_count} kural), ancak bağlı bazı reddedilen USB aygıtları için yeniden bağlama veya çakışma giderme gerekiyor."
+            ),
+            format!(
+                "Windows Group Policy is active ({denied_id_count} rules), though some connected denied USB devices need reconnection or conflict resolution."
+            ),
+            windows_protection.denied_now > 0,
+            None,
+        )
+    } else if real_denials_observed {
+        (
+            "protection_active".to_owned(),
+            format!(
+                "Windows engelleme politikası aktif ve doğrulandı: {} bağlı USB aygıtının kurulumu PnP Kod 28 ile engellendi.",
+                windows_protection.denied_now
+            ),
+            format!(
+                "Windows blocking policy is active and verified: {} connected USB device(s) denied installation with PnP Code 28.",
+                windows_protection.denied_now
+            ),
+            true,
+            None,
+        )
+    } else if has_active_gpo_denies && plan_synchronized {
+        (
+            "policy_applied_no_target".to_owned(),
+            format!(
+                "Windows Grup İlkesi uygulandı ve güncel ({denied_id_count} donanım kimliği engelli); şu anda bağlı engelli USB depolama aygıtı yok."
+            ),
+            format!(
+                "Windows Group Policy is applied and synchronized ({denied_id_count} hardware IDs blocked); no denied USB storage device is currently attached."
+            ),
+            true,
+            None,
+        )
+    } else if has_active_gpo_denies {
+        (
                 "protection_partial".to_owned(),
                 "Windows Grup İlkesi etkin, ancak bekleyen yerel değişiklikler henüz Windows'a uygulanmadı.".to_owned(),
                 "Windows Group Policy is active, but pending local changes have not yet been committed to Windows.".to_owned(),
                 false,
                 None,
             )
-        } else if pending_policy_apply {
-            (
-                "pending_apply".to_owned(),
-                "Üretici kuralları hazırlandı; Windows Grup İlkesi henüz uygulanmadı.".to_owned(),
-                "Manufacturer rules are configured; Windows Group Policy has not been applied yet.".to_owned(),
-                false,
-                Some(crate::NOT_VALIDATED_BANNER_TR.to_owned()),
-            )
-        } else if synthetic_data_present && !is_live {
-            (
-                "protection_inactive".to_owned(),
-                "Önizleme modu: yerel envanter verileri Windows işletim sistemi ilkesi yazmaz.".to_owned(),
-                "Preview mode: local fixture inventory does not write Windows Group Policy.".to_owned(),
-                false,
-                Some(crate::NOT_VALIDATED_BANNER_TR.to_owned()),
-            )
-        } else {
-            (
-                "protection_inactive".to_owned(),
-                "Etkin bir Windows USB engelleme Grup İlkesi yapılandırılmadı.".to_owned(),
-                "No active Windows USB restriction Group Policy is currently configured.".to_owned(),
-                false,
-                Some(crate::NOT_VALIDATED_BANNER_TR.to_owned()),
-            )
-        };
+    } else if pending_policy_apply {
+        (
+            "pending_apply".to_owned(),
+            "Üretici kuralları hazırlandı; Windows Grup İlkesi henüz uygulanmadı.".to_owned(),
+            "Manufacturer rules are configured; Windows Group Policy has not been applied yet."
+                .to_owned(),
+            false,
+            Some(crate::NOT_VALIDATED_BANNER_TR.to_owned()),
+        )
+    } else if synthetic_data_present && !is_live {
+        (
+            "protection_inactive".to_owned(),
+            "Önizleme modu: yerel envanter verileri Windows işletim sistemi ilkesi yazmaz."
+                .to_owned(),
+            "Preview mode: local fixture inventory does not write Windows Group Policy.".to_owned(),
+            false,
+            Some(crate::NOT_VALIDATED_BANNER_TR.to_owned()),
+        )
+    } else {
+        (
+            "protection_inactive".to_owned(),
+            "Etkin bir Windows USB engelleme Grup İlkesi yapılandırılmadı.".to_owned(),
+            "No active Windows USB restriction Group Policy is currently configured.".to_owned(),
+            false,
+            Some(crate::NOT_VALIDATED_BANNER_TR.to_owned()),
+        )
+    };
 
     DashboardProtectionSummary {
         protection_category,
@@ -230,7 +235,12 @@ impl AppService {
         let settings = g.store.settings().map_err(storage_err)?;
         let user = g
             .store
-            .create_initial_admin(&canonical_user, display_name, &password_hash, &sealed_recovery)
+            .create_initial_admin(
+                &canonical_user,
+                display_name,
+                &password_hash,
+                &sealed_recovery,
+            )
             .map_err(|e| match e {
                 rustward_storage::StorageError::Invalid(msg) => {
                     if msg.contains("already been created") {
@@ -503,8 +513,8 @@ impl AppService {
                 ));
             }
         }
-        let new_hash = hash_secret(new_password)
-            .map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
+        let new_hash =
+            hash_secret(new_password).map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
         g.store
             .update_user_password(&sess.username, &new_hash, None, false, &sess.username)
             .map_err(storage_err)?;
@@ -560,10 +570,10 @@ impl AppService {
         }
         validate_password_strength(Some(&canonical_user), new_password)
             .map_err(|e| IpcError::new(ErrorCode::ValidationFailed, e))?;
-        let new_hash = hash_secret(new_password)
-            .map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
-        let (new_recovery_key, new_sealed) = generate_and_seal_recovery_key()
-            .map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
+        let new_hash =
+            hash_secret(new_password).map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
+        let (new_recovery_key, new_sealed) =
+            generate_and_seal_recovery_key().map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
 
         g.store
             .update_user_password(
@@ -694,7 +704,9 @@ impl AppService {
         if let Some(secs) = g.auth.exit_locked_seconds(now_ms) {
             return Err(IpcError::new(
                 ErrorCode::Unauthorized,
-                format!("exit verification locked after failed attempts; try again in {secs} seconds"),
+                format!(
+                    "exit verification locked after failed attempts; try again in {secs} seconds"
+                ),
             ));
         }
 
@@ -732,8 +744,11 @@ impl AppService {
                     authorized: true,
                     authorized_by: user.username,
                     exit_nonce: (*nonce).clone(),
-                    message_tr: "Yönetici doğrulaması başarılı; uygulama güvenli şekilde kapatılıyor.".into(),
-                    message_en: "Administrator verification succeeded; exiting application cleanly.".into(),
+                    message_tr:
+                        "Yönetici doğrulaması başarılı; uygulama güvenli şekilde kapatılıyor."
+                            .into(),
+                    message_en:
+                        "Administrator verification succeeded; exiting application cleanly.".into(),
                 })
             }
             AuthAttemptOutcome::Success(user) => {
@@ -762,7 +777,9 @@ impl AppService {
                     "administrator role required for this operation",
                 ))
             }
-            AuthAttemptOutcome::InvalidCredentials { username: target, .. } => {
+            AuthAttemptOutcome::InvalidCredentials {
+                username: target, ..
+            } => {
                 g.auth.record_exit_failure(now_ms);
                 g.store
                     .append_event(&NewEvent {
@@ -816,10 +833,17 @@ impl AppService {
 
         for b in brands {
             if brand_has_custom_identifier(b) {
-                preserved_custom_identifiers_count = preserved_custom_identifiers_count.saturating_add(1);
+                preserved_custom_identifiers_count =
+                    preserved_custom_identifiers_count.saturating_add(1);
             }
-            let is_allowed = p.allowed_brands.iter().any(|r| r.brand_id == b.id && r.enabled);
-            let is_denied = p.denied_brands.iter().any(|r| r.brand_id == b.id && r.enabled);
+            let is_allowed = p
+                .allowed_brands
+                .iter()
+                .any(|r| r.brand_id == b.id && r.enabled);
+            let is_denied = p
+                .denied_brands
+                .iter()
+                .any(|r| r.brand_id == b.id && r.enabled);
             if is_denied {
                 currently_denied = currently_denied.saturating_add(1);
                 if action != BulkManufacturerAction::ExplicitDenyAll {
@@ -859,7 +883,10 @@ impl AppService {
             if rec.present == Some(false) {
                 continue;
             }
-            if matches!(dec.classification.category, DeviceCategory::UsbStorageDisk { .. }) {
+            if matches!(
+                dec.classification.category,
+                DeviceCategory::UsbStorageDisk { .. }
+            ) {
                 connected_storage_devices = connected_storage_devices.saturating_add(1);
                 match dec.verdict {
                     Verdict::Allow => {
@@ -873,7 +900,10 @@ impl AppService {
             }
         }
 
-        let overrides = p.denied_devices.len().saturating_add(p.allowed_devices.len());
+        let overrides = p
+            .denied_devices
+            .len()
+            .saturating_add(p.allowed_devices.len());
         Ok(BulkManufacturerPreviewView {
             action,
             current_policy_version: v.version,
@@ -936,8 +966,12 @@ impl AppService {
         }
 
         let (windows_plan, windows_apply_result) = if apply_to_windows {
-            let plan =
-                self.apply_compound_policy_direct(retroactive, new_version, identity, Some(&actor_name))?;
+            let plan = self.apply_compound_policy_direct(
+                retroactive,
+                new_version,
+                identity,
+                Some(&actor_name),
+            )?;
             let catalog_version = {
                 let g = self.lock()?;
                 Self::validated(&g.store)
@@ -1043,7 +1077,10 @@ impl AppService {
             let dev_key = e.device_key.as_deref().unwrap_or("unknown");
 
             if e.kind == crate::observation::KIND_DENIAL_OBSERVED && settings.notify_on_blocked {
-                let dedup_key = format!("blocked_verified:{dev_key}:{}", meta.policy_revision.as_deref().unwrap_or("gpo"));
+                let dedup_key = format!(
+                    "blocked_verified:{dev_key}:{}",
+                    meta.policy_revision.as_deref().unwrap_or("gpo")
+                );
                 if !seen_dedup.insert(dedup_key.clone()) {
                     continue;
                 }
@@ -1070,7 +1107,10 @@ impl AppService {
                     enforced_verified: true,
                 });
             } else if e.kind == "usb_deny_not_enforced" && settings.notify_on_unblocked_warning {
-                let dedup_key = format!("deny_not_enforced_warning:{dev_key}:{}", e.policy_version.unwrap_or(0));
+                let dedup_key = format!(
+                    "deny_not_enforced_warning:{dev_key}:{}",
+                    e.policy_version.unwrap_or(0)
+                );
                 if !seen_dedup.insert(dedup_key.clone()) {
                     continue;
                 }
@@ -1120,7 +1160,10 @@ impl AppService {
         let offset = filter.offset.unwrap_or(0);
         let total_count = g.store.count_events(&filter).map_err(storage_err)?;
         let rows = g.store.list_events(&filter).map_err(storage_err)?;
-        let events = rows.into_iter().map(|e| Self::event_view(e, &names)).collect();
+        let events = rows
+            .into_iter()
+            .map(|e| Self::event_view(e, &names))
+            .collect();
         let chain = g.store.verify_chain().map_err(storage_err)?;
         let (chain_ok, chain_status) = match chain {
             ChainStatus::Intact { .. } => (true, "intact".to_owned()),

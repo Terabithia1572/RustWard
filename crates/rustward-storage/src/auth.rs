@@ -75,7 +75,8 @@ pub fn validate_password_strength(username: Option<&str>, password: &str) -> Res
     let has_symbol = password
         .chars()
         .any(|c| !c.is_ascii_alphanumeric() && !c.is_control());
-    let classes = u8::from(has_lower) + u8::from(has_upper) + u8::from(has_digit) + u8::from(has_symbol);
+    let classes =
+        u8::from(has_lower) + u8::from(has_upper) + u8::from(has_digit) + u8::from(has_symbol);
     if classes < 2 {
         return Err(
             "password must include characters from at least two classes (letters, digits, symbols)"
@@ -92,8 +93,8 @@ pub fn validate_password_strength(username: Option<&str>, password: &str) -> Res
 pub fn hash_secret(secret: &str) -> Result<String, String> {
     let mut salt_bytes = [0u8; 16];
     getrandom::getrandom(&mut salt_bytes).map_err(|e| format!("CSPRNG salt failure: {e}"))?;
-    let salt = SaltString::encode_b64(&salt_bytes)
-        .map_err(|e| format!("salt encoding failure: {e}"))?;
+    let salt =
+        SaltString::encode_b64(&salt_bytes).map_err(|e| format!("salt encoding failure: {e}"))?;
     let phc = argon2id_instance()
         .hash_password(secret.as_bytes(), &salt)
         .map_err(|e| format!("Argon2id hashing failure: {e}"))?

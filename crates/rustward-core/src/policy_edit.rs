@@ -1372,7 +1372,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out1.state.policy.policy_version, s.policy.policy_version + 1);
+        assert_eq!(
+            out1.state.policy.policy_version,
+            s.policy.policy_version + 1
+        );
         assert!(out1.validated.policy.device_denied(hwid));
         assert!(out1.change.summary.contains("restricted"));
 
@@ -1399,7 +1402,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out2.state.policy.policy_version, out1.state.policy.policy_version + 1);
+        assert_eq!(
+            out2.state.policy.policy_version,
+            out1.state.policy.policy_version + 1
+        );
         assert!(!out2.validated.policy.device_denied(hwid));
         assert!(out2.change.summary.contains("removed"));
     }
@@ -1444,12 +1450,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out_deny.state.policy.policy_version, s.policy.policy_version + 1);
+        assert_eq!(
+            out_deny.state.policy.policy_version,
+            s.policy.policy_version + 1
+        );
         assert_eq!(out_deny.state.policy.denied_brands.len(), total_brands);
         assert!(out_deny.state.policy.allowed_brands.is_empty());
         assert_eq!(out_deny.state.catalog, expected_catalog);
-        assert_eq!(out_deny.state.policy.denied_devices, expected_denied_devices);
-        assert_eq!(out_deny.state.policy.allowed_devices, expected_allowed_devices);
+        assert_eq!(
+            out_deny.state.policy.denied_devices,
+            expected_denied_devices
+        );
+        assert_eq!(
+            out_deny.state.policy.allowed_devices,
+            expected_allowed_devices
+        );
         assert_eq!(out_deny.change.action, "bulk_manufacturers_changed");
 
         // Repeating ExplicitDenyAll produces NoChange.
@@ -1477,10 +1492,23 @@ mod tests {
         );
         assert_eq!(out_allow.state.policy.allowed_brands.len(), total_brands);
         assert!(out_allow.state.policy.denied_brands.is_empty());
-        assert!(out_allow.state.policy.allowed_brands.iter().all(|r| r.enabled));
+        assert!(
+            out_allow
+                .state
+                .policy
+                .allowed_brands
+                .iter()
+                .all(|r| r.enabled)
+        );
         assert_eq!(out_allow.state.catalog, expected_catalog);
-        assert_eq!(out_allow.state.policy.denied_devices, expected_denied_devices);
-        assert_eq!(out_allow.state.policy.allowed_devices, expected_allowed_devices);
+        assert_eq!(
+            out_allow.state.policy.denied_devices,
+            expected_denied_devices
+        );
+        assert_eq!(
+            out_allow.state.policy.allowed_devices,
+            expected_allowed_devices
+        );
 
         // 3. UnconfiguredAll clears both brand allow and brand deny rules, keeping overrides & catalog.
         let out_clear = apply_edit(
@@ -1497,7 +1525,13 @@ mod tests {
         assert!(out_clear.state.policy.allowed_brands.is_empty());
         assert!(out_clear.state.policy.denied_brands.is_empty());
         assert_eq!(out_clear.state.catalog, expected_catalog);
-        assert_eq!(out_clear.state.policy.denied_devices, expected_denied_devices);
-        assert_eq!(out_clear.state.policy.allowed_devices, expected_allowed_devices);
+        assert_eq!(
+            out_clear.state.policy.denied_devices,
+            expected_denied_devices
+        );
+        assert_eq!(
+            out_clear.state.policy.allowed_devices,
+            expected_allowed_devices
+        );
     }
 }

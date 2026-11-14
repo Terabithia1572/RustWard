@@ -62,8 +62,7 @@ impl NotifierPrefs {
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| format!("serialize notifier prefs failed: {e}"))?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, &body)
-            .map_err(|e| format!("write {} failed: {e}", tmp.display()))?;
+        std::fs::write(&tmp, &body).map_err(|e| format!("write {} failed: {e}", tmp.display()))?;
         if std::fs::rename(&tmp, path).is_err() {
             std::fs::write(path, &body)
                 .map_err(|e| format!("write {} failed: {e}", path.display()))?;
@@ -82,12 +81,18 @@ impl NotifierPrefs {
         service_warning: bool,
         service_language: &str,
     ) -> (bool, bool, bool, String) {
-        let enabled = self.notifications_enabled_override.unwrap_or(service_enabled);
+        let enabled = self
+            .notifications_enabled_override
+            .unwrap_or(service_enabled);
         let blocked = self.notify_on_blocked_override.unwrap_or(service_blocked);
         let warning = self
             .notify_on_unblocked_warning_override
             .unwrap_or(service_warning);
-        let lang = match self.language_override.as_deref().unwrap_or(service_language) {
+        let lang = match self
+            .language_override
+            .as_deref()
+            .unwrap_or(service_language)
+        {
             "en" | "EN" => "en".to_owned(),
             _ => "tr".to_owned(),
         };

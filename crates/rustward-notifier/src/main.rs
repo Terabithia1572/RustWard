@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustward_ipc::messages::{NotificationFeedView, Request, ResponseBody};
+use rustward_ipc::messages::NotificationFeedView;
+#[cfg(windows)]
+use rustward_ipc::messages::{Request, ResponseBody};
 
 use crate::poller::{FeedClient, NotifierEngine};
 use crate::prefs::NotifierPrefs;

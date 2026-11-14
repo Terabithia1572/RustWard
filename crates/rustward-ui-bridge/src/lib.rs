@@ -236,7 +236,10 @@ impl Bridge {
 
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-fn call_service_pipe(request: Request, auth_token: Option<String>) -> Result<ResponseBody, IpcError> {
+fn call_service_pipe(
+    request: Request,
+    auth_token: Option<String>,
+) -> Result<ResponseBody, IpcError> {
     use std::time::Duration;
 
     use rustward_ipc::messages::AccessLevel;
@@ -354,10 +357,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustward-bridge-test-{}", std::process::id()));
         let b = Bridge::Dev(dev::DevBackend::open(&dir).unwrap());
         assert_eq!(b.name(), "dev_backend");
-        assert!(matches!(
-            b.call(Request::GetDashboard).unwrap(),
-            ResponseBody::Dashboard(_)
-        ));
+        // V1.1: the backend (not the UI) gates every data request behind the
+        // first-run administrator setup and an authenticated session.
+        let ResponseBody::AuthStatus(status) = b.call(Request::GetAuthStatus).unwrap() else {
+            panic!("expected the authentication status");
+        };
+        assert!(status.setup_required);
+        assert!(!status.authenticated);
+        let e = b.call(Request::GetDashboard).unwrap_err();
+        assert_eq!(e.code, rustward_ipc::ErrorCode::Unauthorized);
         // Invalid input is rejected by the shared validator, not by the UI.
         let e = b
             .call(Request::RemoveManufacturer {

@@ -70,7 +70,8 @@ pub fn validate_hardware_id(id: &str) -> Result<(), &'static str> {
     if s.len() > 260 {
         return Err("hardware ID exceeds maximum length of 260 characters");
     }
-    if s.contains('*') || s.contains('?') || s.contains('/') || s.contains("..") || s.contains('\0') {
+    if s.contains('*') || s.contains('?') || s.contains('/') || s.contains("..") || s.contains('\0')
+    {
         return Err("wildcards, slashes, or directory traversal sequences are not allowed");
     }
     let upper = s.to_ascii_uppercase();
@@ -82,7 +83,9 @@ pub fn validate_hardware_id(id: &str) -> Result<(), &'static str> {
         return Err("only USB storage or USB device identifiers are supported");
     }
     if is_generic_storage_id(s) {
-        return Err("generic storage and compatible identifiers cannot be targeted as manufacturer identities");
+        return Err(
+            "generic storage and compatible identifiers cannot be targeted as manufacturer identities",
+        );
     }
     if upper.contains("NVME")
         || upper.contains("VMW_")
@@ -94,7 +97,9 @@ pub fn validate_hardware_id(id: &str) -> Result<(), &'static str> {
         return Err("system disk and internal buses are strictly protected and cannot be targeted");
     }
     if upper.starts_with("HID\\") || upper.contains("KBD") || upper.contains("MOU") {
-        return Err("input devices (keyboard, mouse) are strictly protected and cannot be targeted");
+        return Err(
+            "input devices (keyboard, mouse) are strictly protected and cannot be targeted",
+        );
     }
     Ok(())
 }
@@ -344,7 +349,11 @@ pub fn extract_observed_policy(snapshot: &PolicySnapshot) -> ObservedWindowsPoli
         hasher.update(a.as_bytes());
         hasher.update(b"\n");
     }
-    hasher.update(if retroactive { b"retro:1\n" } else { b"retro:0\n" });
+    hasher.update(if retroactive {
+        b"retro:1\n"
+    } else {
+        b"retro:0\n"
+    });
     let fingerprint = hash_to_hex(&hasher.finalize());
 
     ObservedWindowsPolicy {
@@ -416,7 +425,10 @@ fn resolve_brand_hardware_ids(
             || dev.service_is("USBSTOR")
             || dev.service_is("UASPStor")
             || (dev.enumerator_name() == "SCSI"
-                && dev.parent_instance_id.as_deref().is_some_and(|p| p.to_ascii_uppercase().starts_with("USB")));
+                && dev
+                    .parent_instance_id
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_uppercase().starts_with("USB")));
         if !is_storage {
             continue;
         }
@@ -561,16 +573,20 @@ pub fn compile_compound_policy(
             resolve_brand_hardware_ids(brand, inventory, &observed.active_denies);
 
         // Determine configured intention
-        let configured_intention = if let Some(rule) =
-            inner_policy.denied_brands.iter().find(|r| r.brand_id == brand.id)
+        let configured_intention = if let Some(rule) = inner_policy
+            .denied_brands
+            .iter()
+            .find(|r| r.brand_id == brand.id)
         {
             if rule.enabled {
                 ConfiguredIntention::ExplicitDeny
             } else {
                 ConfiguredIntention::Disabled
             }
-        } else if let Some(rule) =
-            inner_policy.allowed_brands.iter().find(|r| r.brand_id == brand.id)
+        } else if let Some(rule) = inner_policy
+            .allowed_brands
+            .iter()
+            .find(|r| r.brand_id == brand.id)
         {
             if rule.enabled {
                 ConfiguredIntention::Allowed
@@ -634,18 +650,23 @@ pub fn compile_compound_policy(
 
             let matches_device = ids.iter().any(|id| dev.has_id(id))
                 || dev.friendly_name.as_deref().is_some_and(|f| {
-                    f.to_ascii_lowercase().contains(&brand.id.to_ascii_lowercase())
+                    f.to_ascii_lowercase()
+                        .contains(&brand.id.to_ascii_lowercase())
                 })
                 || dev.description.as_deref().is_some_and(|d| {
-                    d.to_ascii_lowercase().contains(&brand.id.to_ascii_lowercase())
+                    d.to_ascii_lowercase()
+                        .contains(&brand.id.to_ascii_lowercase())
                 });
 
             if matches_device {
                 if dev.problem_code == Some(28) {
                     if configured_intention == ConfiguredIntention::Allowed {
                         // Check if current Windows active policy still denies this device
-                        let denied_in_windows = ids.iter().any(|id| observed.active_denies.contains(id))
-                            || dev.hardware_ids.iter().any(|h| observed.active_denies.contains(&h.to_ascii_uppercase()));
+                        let denied_in_windows =
+                            ids.iter().any(|id| observed.active_denies.contains(id))
+                                || dev.hardware_ids.iter().any(|h| {
+                                    observed.active_denies.contains(&h.to_ascii_uppercase())
+                                });
                         if denied_in_windows {
                             device_outcome = DeviceOutcomeStatus::InstallationDenied;
                         } else {
@@ -812,9 +833,10 @@ pub fn compile_compound_policy(
                         .contains(&m.brand_id.to_ascii_uppercase()))
         });
 
-        let belongs_to_device_deny = inner_policy.denied_devices.iter().any(|d| {
-            d.enabled && d.hardware_id.trim().eq_ignore_ascii_case(active_deny)
-        });
+        let belongs_to_device_deny = inner_policy
+            .denied_devices
+            .iter()
+            .any(|d| d.enabled && d.hardware_id.trim().eq_ignore_ascii_case(active_deny));
 
         if belongs_to_explicit_deny || belongs_to_device_deny {
             planned_denies.insert(active_deny.clone());
@@ -845,12 +867,14 @@ pub fn compile_compound_policy(
             }
             let matches_dev = m.hardware_ids.iter().any(|id| dev.has_id(id))
                 || dev.friendly_name.as_deref().is_some_and(|f| {
-                    f.to_ascii_lowercase().contains(&m.brand_id.to_ascii_lowercase())
+                    f.to_ascii_lowercase()
+                        .contains(&m.brand_id.to_ascii_lowercase())
                 });
             if matches_dev {
                 for dev_id in &dev.hardware_ids {
                     let dev_upper = dev_id.trim().to_ascii_uppercase();
-                    if planned_denies.contains(&dev_upper) && !conflicting_ids.contains(&dev_upper) {
+                    if planned_denies.contains(&dev_upper) && !conflicting_ids.contains(&dev_upper)
+                    {
                         conflicting_ids.push(dev_upper);
                     }
                 }
@@ -869,10 +893,18 @@ pub fn compile_compound_policy(
         } else {
             // Verify against live observed policy:
             // If any ID matches an active deny in Windows, it cannot be considered Applied!
-            let matches_active_deny = m.hardware_ids.iter().any(|id| observed.active_denies.contains(id));
+            let matches_active_deny = m
+                .hardware_ids
+                .iter()
+                .any(|id| observed.active_denies.contains(id));
             if matches_active_deny {
                 m.windows_policy = WindowsPolicyStatus::Conflict;
-            } else if m.hardware_ids.iter().all(|id| observed.active_allows.contains(id)) && !m.hardware_ids.is_empty() {
+            } else if m
+                .hardware_ids
+                .iter()
+                .all(|id| observed.active_allows.contains(id))
+                && !m.hardware_ids.is_empty()
+            {
                 m.windows_policy = WindowsPolicyStatus::Applied;
             } else {
                 m.windows_policy = WindowsPolicyStatus::NotApplied;
@@ -895,7 +927,11 @@ pub fn compile_compound_policy(
         hasher.update(a.as_bytes());
         hasher.update(b"\n");
     }
-    hasher.update(if retroactive { b"retro:1\n" } else { b"retro:0\n" });
+    hasher.update(if retroactive {
+        b"retro:1\n"
+    } else {
+        b"retro:0\n"
+    });
     let full_hash = hash_to_hex(&hasher.finalize());
     let revision_id = if full_hash.len() >= 16 {
         full_hash[..16].to_string()
@@ -973,7 +1009,8 @@ pub fn compile_compound_policy(
         .collect();
 
     let is_synchronized = added_denies.is_empty() && removed_denies.is_empty() && !has_conflict;
-    let is_applied = is_synchronized && observed.raw_gpo_present && !deny_list.is_empty() && !has_conflict;
+    let is_applied =
+        is_synchronized && observed.raw_gpo_present && !deny_list.is_empty() && !has_conflict;
 
     let diff = CompoundPolicyDiff {
         added_denies,
@@ -984,7 +1021,8 @@ pub fn compile_compound_policy(
 
     // Construct safety checklist ensuring Disk 0 (NVMe) and HID devices are protected
     let safety_checklist = vec![
-        "Disk 0 / VMware Virtual NVMe Disk (C:) sistem diski koruma altında — GPO kapsamı dışında".into(),
+        "Disk 0 / VMware Virtual NVMe Disk (C:) sistem diski koruma altında — GPO kapsamı dışında"
+            .into(),
         "USB Klavye, Fare ve Giriş Aygıtları (HID) koruma altında — GPO kapsamı dışında".into(),
         "Yalnızca doğrulanmış USBSTOR depolama donanım kimlikleri hedeflenir".into(),
         "Geniş kapsamlı DiskDrive sınıfı engelleme uygulanmaz".into(),
@@ -1126,8 +1164,16 @@ mod tests {
         assert!(tubitak.hardware_ids.is_empty());
 
         // Plan safety checklist covers NVMe C: disk and HID devices
-        assert!(plan.safety_checklist.iter().any(|s| s.contains("NVMe Disk (C:)")));
-        assert!(plan.safety_checklist.iter().any(|s| s.contains("Klavye, Fare")));
+        assert!(
+            plan.safety_checklist
+                .iter()
+                .any(|s| s.contains("NVMe Disk (C:)"))
+        );
+        assert!(
+            plan.safety_checklist
+                .iter()
+                .any(|s| s.contains("Klavye, Fare"))
+        );
     }
 
     #[test]
@@ -1140,8 +1186,12 @@ mod tests {
         assert!(is_generic_storage_id("USB\\Class_08&SubClass_06&Prot_50"));
         assert!(is_generic_storage_id("USB\\Class_08"));
 
-        assert!(!is_generic_storage_id("USBSTOR\\DiskKingstonDataTraveler_3.0____"));
-        assert!(!is_generic_storage_id("USBSTOR\\DiskVendorC_ProductCode_____3.20"));
+        assert!(!is_generic_storage_id(
+            "USBSTOR\\DiskKingstonDataTraveler_3.0____"
+        ));
+        assert!(!is_generic_storage_id(
+            "USBSTOR\\DiskVendorC_ProductCode_____3.20"
+        ));
         assert!(!is_generic_storage_id("USB\\VID_0951&PID_1666"));
         assert!(!is_generic_storage_id("USB\\VID_346D&PID_5678"));
 
@@ -1154,7 +1204,8 @@ mod tests {
     #[test]
     fn test_vendorc_deny_to_allow_transition_purges_denies_and_preserves_kingston() {
         let mut raw: ManufacturerCatalog =
-            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json"))
+                .unwrap();
         raw.reserved_generic_vendors.retain(|v| v != "VendorC");
         raw.brands.retain(|b| b.id != "vendorc");
         raw.brands.push(BrandEntry {
@@ -1205,12 +1256,11 @@ mod tests {
         // Prior snapshot where both Kingston and VendorC were denied,
         // and a buggy previous run had also added USBSTOR\GenDisk to active denies
         let restr_key = "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS";
-        let deny_sub = "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS\\DENYDEVICEIDS";
+        let deny_sub =
+            "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS\\DENYDEVICEIDS";
         let mut snap = PolicySnapshot::default();
-        snap.values.insert(
-            ValueRef::new(restr_key, "DenyDeviceIDs"),
-            RegData::Dword(1),
-        );
+        snap.values
+            .insert(ValueRef::new(restr_key, "DenyDeviceIDs"), RegData::Dword(1));
         snap.values.insert(
             ValueRef::new(deny_sub, "1"),
             RegData::Sz("USBSTOR\\DiskKingstonDataTraveler_3.0____".into()),
@@ -1228,7 +1278,10 @@ mod tests {
 
         // USBSTOR\GenDisk must NOT be in compiled deny list
         assert!(
-            !plan.compiled.deny_hardware_ids.contains(&"USBSTOR\\GENDISK".to_string()),
+            !plan
+                .compiled
+                .deny_hardware_ids
+                .contains(&"USBSTOR\\GENDISK".to_string()),
             "USBSTOR\\GenDisk must never appear in compiled deny IDs"
         );
 
@@ -1243,7 +1296,8 @@ mod tests {
 
         // VendorC must NOT be in compiled deny list
         assert!(
-            !plan.compiled
+            !plan
+                .compiled
                 .deny_hardware_ids
                 .iter()
                 .any(|id| id.contains("VENDORC")),
@@ -1280,17 +1334,17 @@ mod tests {
 
         // After the plan is applied to GPO (VendorC removed from active_denies, added to active_allows):
         let mut applied_snap = PolicySnapshot::default();
-        applied_snap.values.insert(
-            ValueRef::new(restr_key, "DenyDeviceIDs"),
-            RegData::Dword(1),
-        );
+        applied_snap
+            .values
+            .insert(ValueRef::new(restr_key, "DenyDeviceIDs"), RegData::Dword(1));
         for (i, deny_id) in plan.compiled.deny_hardware_ids.iter().enumerate() {
             applied_snap.values.insert(
                 ValueRef::new(deny_sub, &(i + 1).to_string()),
                 RegData::Sz(deny_id.clone()),
             );
         }
-        let allow_sub = "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS\\ALLOWDEVICEIDS";
+        let allow_sub =
+            "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS\\ALLOWDEVICEIDS";
         applied_snap.values.insert(
             ValueRef::new(restr_key, "AllowDeviceIDs"),
             RegData::Dword(1),
@@ -1341,12 +1395,11 @@ mod tests {
 
         // Snapshot has an active deny that matches Sandisk hardware ID
         let restr_key = "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS";
-        let deny_sub = "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS\\DENYDEVICEIDS";
+        let deny_sub =
+            "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS\\DENYDEVICEIDS";
         let mut snap = PolicySnapshot::default();
-        snap.values.insert(
-            ValueRef::new(restr_key, "DenyDeviceIDs"),
-            RegData::Dword(1),
-        );
+        snap.values
+            .insert(ValueRef::new(restr_key, "DenyDeviceIDs"), RegData::Dword(1));
         snap.values.insert(
             ValueRef::new(deny_sub, "1"),
             RegData::Sz("USBSTOR\\DiskSanDisk_".into()),
@@ -1369,7 +1422,8 @@ mod tests {
     #[test]
     fn test_device_outcome_driver_recovery_needed_when_allowed_device_has_code_28() {
         let mut raw: ManufacturerCatalog =
-            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json"))
+                .unwrap();
         raw.reserved_generic_vendors.retain(|v| v != "VendorC");
         raw.brands.retain(|b| b.id != "vendorc");
         raw.brands.push(BrandEntry {
@@ -1440,13 +1494,17 @@ mod tests {
             .find(|m| m.brand_id == "vendorc")
             .unwrap();
         assert_eq!(vendorc.configured_intention, ConfiguredIntention::Allowed);
-        assert_eq!(vendorc.device_outcome, DeviceOutcomeStatus::DriverRecoveryNeeded);
+        assert_eq!(
+            vendorc.device_outcome,
+            DeviceOutcomeStatus::DriverRecoveryNeeded
+        );
     }
 
     #[test]
     fn test_sandisk_uasp_hardware_ids_and_transitions() {
         let raw: ManufacturerCatalog =
-            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json"))
+                .unwrap();
         let cat = ValidatedCatalog::validate(raw).unwrap();
 
         // 1. Initial policy: Both Kingston and SanDisk are explicitly denied
@@ -1527,20 +1585,65 @@ mod tests {
         );
 
         // SanDisk denies must contain both UASP patterns and specific hardware IDs
-        assert!(plan1.compiled.deny_hardware_ids.contains(&"SCSI\\DISK_____USB_SANDISK_".to_string()));
-        assert!(plan1.compiled.deny_hardware_ids.contains(&"SCSI\\DISK_____USB_SANDISK_3.2GEN1".to_string()));
-        assert!(plan1.compiled.deny_hardware_ids.contains(&"USBSTOR\\DISKSANDISK_".to_string()));
+        assert!(
+            plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"SCSI\\DISK_____USB_SANDISK_".to_string())
+        );
+        assert!(
+            plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"SCSI\\DISK_____USB_SANDISK_3.2GEN1".to_string())
+        );
+        assert!(
+            plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"USBSTOR\\DISKSANDISK_".to_string())
+        );
         // Kingston denies must also be present
-        assert!(plan1.compiled.deny_hardware_ids.contains(&"USBSTOR\\DISKKINGSTON".to_string()));
+        assert!(
+            plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"USBSTOR\\DISKKINGSTON".to_string())
+        );
 
         // Strictly NO generic storage IDs in deny list
-        assert!(!plan1.compiled.deny_hardware_ids.contains(&"SCSI\\DISK_____USB".to_string()));
-        assert!(!plan1.compiled.deny_hardware_ids.contains(&"SCSI\\DISK".to_string()));
-        assert!(!plan1.compiled.deny_hardware_ids.contains(&"USBSTOR\\GENDISK".to_string()));
+        assert!(
+            !plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"SCSI\\DISK_____USB".to_string())
+        );
+        assert!(
+            !plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"SCSI\\DISK".to_string())
+        );
+        assert!(
+            !plan1
+                .compiled
+                .deny_hardware_ids
+                .contains(&"USBSTOR\\GENDISK".to_string())
+        );
 
-        let sandisk_view1 = plan1.manufacturers.iter().find(|m| m.brand_id == "sandisk").unwrap();
-        assert_eq!(sandisk_view1.configured_intention, ConfiguredIntention::ExplicitDeny);
-        assert_eq!(sandisk_view1.device_outcome, DeviceOutcomeStatus::InstallationDenied);
+        let sandisk_view1 = plan1
+            .manufacturers
+            .iter()
+            .find(|m| m.brand_id == "sandisk")
+            .unwrap();
+        assert_eq!(
+            sandisk_view1.configured_intention,
+            ConfiguredIntention::ExplicitDeny
+        );
+        assert_eq!(
+            sandisk_view1.device_outcome,
+            DeviceOutcomeStatus::InstallationDenied
+        );
 
         // 2. Transition policy: SanDisk becomes Allowed, Kingston stays ExplicitDeny
         let p2 = WorkstationPolicy {
@@ -1549,20 +1652,16 @@ mod tests {
             policy_version: 51,
             mode: PolicyMode::DryRun,
             catalog_version: cat.catalog().catalog_version.clone(),
-            allowed_brands: vec![
-                BrandRule {
-                    brand_id: "sandisk".into(),
-                    enabled: true,
-                    note: None,
-                },
-            ],
-            denied_brands: vec![
-                BrandRule {
-                    brand_id: "kingston".into(),
-                    enabled: true,
-                    note: None,
-                },
-            ],
+            allowed_brands: vec![BrandRule {
+                brand_id: "sandisk".into(),
+                enabled: true,
+                note: None,
+            }],
+            denied_brands: vec![BrandRule {
+                brand_id: "kingston".into(),
+                enabled: true,
+                note: None,
+            }],
             denied_devices: vec![],
             allowed_devices: vec![],
         };
@@ -1577,19 +1676,59 @@ mod tests {
         );
 
         // SanDisk denies must be purged completely
-        assert!(!plan2.compiled.deny_hardware_ids.contains(&"SCSI\\DISK_____USB_SANDISK_".to_string()));
-        assert!(!plan2.compiled.deny_hardware_ids.contains(&"SCSI\\DISK_____USB_SANDISK_3.2GEN1".to_string()));
-        assert!(!plan2.compiled.deny_hardware_ids.contains(&"USBSTOR\\DISKSANDISK_".to_string()));
+        assert!(
+            !plan2
+                .compiled
+                .deny_hardware_ids
+                .contains(&"SCSI\\DISK_____USB_SANDISK_".to_string())
+        );
+        assert!(
+            !plan2
+                .compiled
+                .deny_hardware_ids
+                .contains(&"SCSI\\DISK_____USB_SANDISK_3.2GEN1".to_string())
+        );
+        assert!(
+            !plan2
+                .compiled
+                .deny_hardware_ids
+                .contains(&"USBSTOR\\DISKSANDISK_".to_string())
+        );
 
         // Kingston denies must be retained
-        assert!(plan2.compiled.deny_hardware_ids.contains(&"USBSTOR\\DISKKINGSTON".to_string()));
+        assert!(
+            plan2
+                .compiled
+                .deny_hardware_ids
+                .contains(&"USBSTOR\\DISKKINGSTON".to_string())
+        );
 
-        let sandisk_view2 = plan2.manufacturers.iter().find(|m| m.brand_id == "sandisk").unwrap();
-        assert_eq!(sandisk_view2.configured_intention, ConfiguredIntention::Allowed);
-        assert_eq!(sandisk_view2.device_outcome, DeviceOutcomeStatus::DriverRecoveryNeeded);
+        let sandisk_view2 = plan2
+            .manufacturers
+            .iter()
+            .find(|m| m.brand_id == "sandisk")
+            .unwrap();
+        assert_eq!(
+            sandisk_view2.configured_intention,
+            ConfiguredIntention::Allowed
+        );
+        assert_eq!(
+            sandisk_view2.device_outcome,
+            DeviceOutcomeStatus::DriverRecoveryNeeded
+        );
 
-        let kingston_view2 = plan2.manufacturers.iter().find(|m| m.brand_id == "kingston").unwrap();
-        assert_eq!(kingston_view2.configured_intention, ConfiguredIntention::ExplicitDeny);
-        assert_eq!(kingston_view2.device_outcome, DeviceOutcomeStatus::InstallationDenied);
+        let kingston_view2 = plan2
+            .manufacturers
+            .iter()
+            .find(|m| m.brand_id == "kingston")
+            .unwrap();
+        assert_eq!(
+            kingston_view2.configured_intention,
+            ConfiguredIntention::ExplicitDeny
+        );
+        assert_eq!(
+            kingston_view2.device_outcome,
+            DeviceOutcomeStatus::InstallationDenied
+        );
     }
 }

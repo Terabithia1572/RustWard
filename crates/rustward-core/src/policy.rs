@@ -290,10 +290,12 @@ impl ValidatedPolicy {
                 );
             }
             if dev_rule.enabled
-                && policy
-                    .denied_devices
-                    .iter()
-                    .any(|d| d.enabled && d.hardware_id.trim().eq_ignore_ascii_case(dev_rule.hardware_id.trim()))
+                && policy.denied_devices.iter().any(|d| {
+                    d.enabled
+                        && d.hardware_id
+                            .trim()
+                            .eq_ignore_ascii_case(dev_rule.hardware_id.trim())
+                })
             {
                 err(
                     "device_rule_conflict",
@@ -332,7 +334,9 @@ impl ValidatedPolicy {
         self.policy.denied_devices.iter().any(|r| {
             r.enabled
                 && (r.hardware_id.trim().eq_ignore_ascii_case(&clean)
-                    || r.instance_id.as_deref().is_some_and(|inst| inst.trim().eq_ignore_ascii_case(&clean)))
+                    || r.instance_id
+                        .as_deref()
+                        .is_some_and(|inst| inst.trim().eq_ignore_ascii_case(&clean)))
         })
     }
 
@@ -343,7 +347,9 @@ impl ValidatedPolicy {
         self.policy.allowed_devices.iter().any(|r| {
             r.enabled
                 && (r.hardware_id.trim().eq_ignore_ascii_case(&clean)
-                    || r.instance_id.as_deref().is_some_and(|inst| inst.trim().eq_ignore_ascii_case(&clean)))
+                    || r.instance_id
+                        .as_deref()
+                        .is_some_and(|inst| inst.trim().eq_ignore_ascii_case(&clean)))
         })
     }
 

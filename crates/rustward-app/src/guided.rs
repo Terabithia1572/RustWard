@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustward_enforcement::checklist::{device_deny_checklist, planned_deny_policy};
 use rustward_enforcement::compound_policy::{
-    compile_compound_policy, extract_observed_policy, is_generic_storage_id,
-    validate_hardware_id, CompoundPolicyPlanView, ObservedWindowsPolicy,
+    CompoundPolicyPlanView, ObservedWindowsPolicy, compile_compound_policy,
+    extract_observed_policy, is_generic_storage_id, validate_hardware_id,
 };
 use rustward_enforcement::device_install::RESTRICTIONS_KEY;
 use rustward_enforcement::observer::EvidenceLevel;
@@ -242,7 +242,13 @@ impl GpoBackend for RealWindowsGpoBackend {
         }
         #[cfg(not(windows))]
         {
-            let _ = (deny_ids, allow_ids, third_party_denies, third_party_allows, retroactive);
+            let _ = (
+                deny_ids,
+                allow_ids,
+                third_party_denies,
+                third_party_allows,
+                retroactive,
+            );
             Err("Local Group Policy operations require Windows".into())
         }
     }
@@ -371,13 +377,17 @@ fn collect_preserved_third_party_entries(
     if let Some(obs) = observed {
         for entry in &obs.active_denies {
             let trimmed = entry.trim();
-            if !trimmed.is_empty() && !is_rustward_managed_entry(trimmed, plan, previous_approved, v) {
+            if !trimmed.is_empty()
+                && !is_rustward_managed_entry(trimmed, plan, previous_approved, v)
+            {
                 denies.insert(trimmed.to_ascii_uppercase());
             }
         }
         for entry in &obs.active_allows {
             let trimmed = entry.trim();
-            if !trimmed.is_empty() && !is_rustward_managed_entry(trimmed, plan, previous_approved, v) {
+            if !trimmed.is_empty()
+                && !is_rustward_managed_entry(trimmed, plan, previous_approved, v)
+            {
                 allows.insert(trimmed.to_ascii_uppercase());
             }
         }
@@ -426,8 +436,12 @@ impl AppService {
         };
         if let Err(e) = backend.check_capability() {
             return Err(TextTrEn {
-                tr: format!("Windows Grup İlkesi (IGroupPolicyObject) COM sağlayıcısı başlatılamadı: {e}"),
-                en: format!("Windows Group Policy (IGroupPolicyObject) COM provider failed to initialize: {e}"),
+                tr: format!(
+                    "Windows Grup İlkesi (IGroupPolicyObject) COM sağlayıcısı başlatılamadı: {e}"
+                ),
+                en: format!(
+                    "Windows Group Policy (IGroupPolicyObject) COM provider failed to initialize: {e}"
+                ),
             });
         }
         Ok(())
@@ -939,8 +953,8 @@ impl AppService {
                     label,
                     denied: true,
                 };
-                let outcome = rustward_core::policy_edit::apply_edit(&v.state, &edit)
-                    .map_err(edit_err)?;
+                let outcome =
+                    rustward_core::policy_edit::apply_edit(&v.state, &edit).map_err(edit_err)?;
                 g.store
                     .commit_policy_edit(&outcome, &identity.actor())
                     .map_err(storage_err)?;
@@ -1025,6 +1039,7 @@ impl AppService {
         }
 
         // Legacy guided single-device session stepper path
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let captured = self.capture_policy_unlocked();
         let sid = {
             let g = self.lock()?;
@@ -1039,6 +1054,7 @@ impl AppService {
             }
         };
 
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let (hwid, retro) = {
             let g = self.lock()?;
             let a = Self::require(&g, &sid)?;
@@ -1170,8 +1186,8 @@ impl AppService {
                     label: None,
                     denied: false,
                 };
-                let outcome = rustward_core::policy_edit::apply_edit(&v.state, &edit)
-                    .map_err(edit_err)?;
+                let outcome =
+                    rustward_core::policy_edit::apply_edit(&v.state, &edit).map_err(edit_err)?;
                 g.store
                     .commit_policy_edit(&outcome, &identity.actor())
                     .map_err(storage_err)?;
@@ -1277,11 +1293,7 @@ impl AppService {
                     let last_inst = rule.instance_id.clone();
                     let last_dk = last_inst.as_deref().map(rustward_storage::device_key);
                     drop(g);
-                    return self.restore_device_policy_direct(
-                        None,
-                        last_dk.as_deref(),
-                        identity,
-                    );
+                    return self.restore_device_policy_direct(None, last_dk.as_deref(), identity);
                 }
                 return Err(IpcError::new(
                     ErrorCode::NotFound,
@@ -1290,6 +1302,7 @@ impl AppService {
             }
         };
 
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let hwid = {
             let g = self.lock()?;
             let a = Self::require(&g, &sid)?;
@@ -1338,9 +1351,9 @@ impl AppService {
                         IpcError::new(ErrorCode::Internal, format!("GPO restore failed: {e}"))
                     })?;
                 } else {
-                    GpoPolicyWriter::apply_compound_policy(&remaining_denies, &[], true).map_err(|e| {
-                        IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}"))
-                    })?;
+                    GpoPolicyWriter::apply_compound_policy(&remaining_denies, &[], true).map_err(
+                        |e| IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}")),
+                    )?;
                 }
 
                 GpoPolicyWriter::trigger_policy_refresh();
@@ -1362,13 +1375,8 @@ impl AppService {
         let g = self.lock()?;
         let v = Self::validated(&g.store)?;
         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-        let mut plan = compile_compound_policy(
-            &v.policy,
-            &v.catalog,
-            &snap.devices,
-            snapshot_ref,
-            true,
-        );
+        let mut plan =
+            compile_compound_policy(&v.policy, &v.catalog, &snap.devices, snapshot_ref, true);
         if let Ok(Some(prev)) = g.store.approved_policy() {
             for active in &plan.observed.active_denies {
                 let in_prev = prev.deny_ids.iter().any(|d| d.eq_ignore_ascii_case(active));
@@ -1377,12 +1385,20 @@ impl AppService {
                     .deny_hardware_ids
                     .iter()
                     .any(|d| d.eq_ignore_ascii_case(active));
-                if in_prev && !in_desired && !plan.diff.removed_denies.iter().any(|r| r.eq_ignore_ascii_case(active)) {
+                if in_prev
+                    && !in_desired
+                    && !plan
+                        .diff
+                        .removed_denies
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(active))
+                {
                     plan.diff.removed_denies.push(active.clone());
                 }
             }
             let has_conflict = plan.manufacturers.iter().any(|m| {
-                m.windows_policy == rustward_enforcement::compound_policy::WindowsPolicyStatus::Conflict
+                m.windows_policy
+                    == rustward_enforcement::compound_policy::WindowsPolicyStatus::Conflict
             });
             plan.diff.is_synchronized = plan.diff.added_denies.is_empty()
                 && plan.diff.removed_denies.is_empty()
@@ -1730,7 +1746,9 @@ impl AppService {
 
             backend
                 .restore_compound_policy(&third_party_denies, &third_party_allows)
-                .map_err(|e| IpcError::new(ErrorCode::Internal, format!("GPO rollback failed: {e}")))?;
+                .map_err(|e| {
+                    IpcError::new(ErrorCode::Internal, format!("GPO rollback failed: {e}"))
+                })?;
 
             backend.trigger_refresh();
             backend.trigger_rescan();
@@ -1817,7 +1835,8 @@ impl AppService {
                 &mut g,
                 Severity::Info,
                 "startup_reconcile_skipped",
-                "startup policy reconciliation skipped because reconcile_on_startup is disabled".into(),
+                "startup policy reconciliation skipped because reconcile_on_startup is disabled"
+                    .into(),
                 serde_json::json!({
                     "computer_name": computer_name,
                     "policy_revision": approved.revision_id,
@@ -1867,7 +1886,8 @@ impl AppService {
             Some(&approved),
             &v,
         );
-        let third_denies = normalized_uppercase_set(&approved.third_party_denies, &live_third_denies);
+        let third_denies =
+            normalized_uppercase_set(&approved.third_party_denies, &live_third_denies);
         let expected_denies = normalized_uppercase_set(&approved.deny_ids, &third_denies);
         let expected_allows = normalized_uppercase_set(&approved.allow_ids, &live_third_allows);
 

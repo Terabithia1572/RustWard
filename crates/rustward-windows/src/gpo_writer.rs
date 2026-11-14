@@ -8,20 +8,24 @@
 //! CSE Extension: `REGISTRY_EXTENSION_GUID` ({35378EAC-683A-11D2-A89A-00C04FBBCFA2})
 //! Snap-in: `CLSID_GPESnapIn` ({0F6B957E-509E-11D1-A7CC-0000F87571E3})
 
+// Lint only: on non-Windows hosts (type-check builds) the Windows-only code
+// paths are compiled out, which leaves these items unused.
+#![cfg_attr(not(windows), allow(unused_imports, unused_variables))]
+
 use std::ffi::c_void;
 use std::ptr;
 
-use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, KEY_WOW64_64KEY, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW,
-    RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW,
+    RegOpenKeyExW, RegSetValueExW,
 };
+use windows_sys::core::GUID;
 
 #[allow(clippy::upper_case_acronyms)]
 type BOOL = i32;
@@ -88,15 +92,9 @@ pub struct IGroupPolicyObjectVtbl {
         pszDisplayName: *const u16,
         dwFlags: u32,
     ) -> HRESULT,
-    pub OpenDSGPO: unsafe extern "system" fn(
-        this: *mut c_void,
-        pszPath: *const u16,
-        dwFlags: u32,
-    ) -> HRESULT,
-    pub OpenLocalMachineGPO: unsafe extern "system" fn(
-        this: *mut c_void,
-        dwFlags: u32,
-    ) -> HRESULT,
+    pub OpenDSGPO:
+        unsafe extern "system" fn(this: *mut c_void, pszPath: *const u16, dwFlags: u32) -> HRESULT,
+    pub OpenLocalMachineGPO: unsafe extern "system" fn(this: *mut c_void, dwFlags: u32) -> HRESULT,
     pub OpenRemoteMachineGPO: unsafe extern "system" fn(
         this: *mut c_void,
         pszComputerName: *const u16,
@@ -120,15 +118,10 @@ pub struct IGroupPolicyObjectVtbl {
         pszDisplayName: *mut u16,
         cchMaxLength: i32,
     ) -> HRESULT,
-    pub SetDisplayName: unsafe extern "system" fn(
-        this: *mut c_void,
-        pszDisplayName: *const u16,
-    ) -> HRESULT,
-    pub GetPath: unsafe extern "system" fn(
-        this: *mut c_void,
-        pszPath: *mut u16,
-        cchMaxPath: i32,
-    ) -> HRESULT,
+    pub SetDisplayName:
+        unsafe extern "system" fn(this: *mut c_void, pszDisplayName: *const u16) -> HRESULT,
+    pub GetPath:
+        unsafe extern "system" fn(this: *mut c_void, pszPath: *mut u16, cchMaxPath: i32) -> HRESULT,
     pub GetDSPath: unsafe extern "system" fn(
         this: *mut c_void,
         dwSection: u32,
@@ -141,24 +134,12 @@ pub struct IGroupPolicyObjectVtbl {
         pszPath: *mut u16,
         cchMaxPath: i32,
     ) -> HRESULT,
-    pub GetRegistryKey: unsafe extern "system" fn(
-        this: *mut c_void,
-        dwSection: u32,
-        hKey: *mut HKEY,
-    ) -> HRESULT,
-    pub GetOptions: unsafe extern "system" fn(
-        this: *mut c_void,
-        pdwOptions: *mut u32,
-    ) -> HRESULT,
-    pub SetOptions: unsafe extern "system" fn(
-        this: *mut c_void,
-        dwOptions: u32,
-        dwMask: u32,
-    ) -> HRESULT,
-    pub GetType: unsafe extern "system" fn(
-        this: *mut c_void,
-        pGPOType: *mut u32,
-    ) -> HRESULT,
+    pub GetRegistryKey:
+        unsafe extern "system" fn(this: *mut c_void, dwSection: u32, hKey: *mut HKEY) -> HRESULT,
+    pub GetOptions: unsafe extern "system" fn(this: *mut c_void, pdwOptions: *mut u32) -> HRESULT,
+    pub SetOptions:
+        unsafe extern "system" fn(this: *mut c_void, dwOptions: u32, dwMask: u32) -> HRESULT,
+    pub GetType: unsafe extern "system" fn(this: *mut c_void, pGPOType: *mut u32) -> HRESULT,
     pub GetMachineName: unsafe extern "system" fn(
         this: *mut c_void,
         pszMachineName: *mut u16,
@@ -263,7 +244,9 @@ impl GpoPolicyWriter {
 
             // Check opening Local Machine GPO with registry load flag
             // SAFETY: Call OpenLocalMachineGPO through valid COM vtable.
-            let hr = unsafe { ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY) };
+            let hr = unsafe {
+                ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY)
+            };
             if hr < 0 {
                 return Err(format!("OpenLocalMachineGPO failed: HRESULT {hr:#010X}"));
             }
@@ -271,9 +254,17 @@ impl GpoPolicyWriter {
             // Check obtaining Machine Registry root key handle
             let mut h_gpo_root: HKEY = ptr::null_mut();
             // SAFETY: Call GetRegistryKey through valid COM vtable.
-            let hr = unsafe { ((*vtbl).GetRegistryKey)(gpo.0.cast::<c_void>(), GPO_SECTION_MACHINE, &mut h_gpo_root) };
+            let hr = unsafe {
+                ((*vtbl).GetRegistryKey)(
+                    gpo.0.cast::<c_void>(),
+                    GPO_SECTION_MACHINE,
+                    &mut h_gpo_root,
+                )
+            };
             if hr < 0 || h_gpo_root.is_null() {
-                return Err(format!("GetRegistryKey(GPO_SECTION_MACHINE) failed: HRESULT {hr:#010X}"));
+                return Err(format!(
+                    "GetRegistryKey(GPO_SECTION_MACHINE) failed: HRESULT {hr:#010X}"
+                ));
             }
             let _gpo_root_guard = KeyGuard(h_gpo_root);
 
@@ -338,8 +329,10 @@ impl GpoPolicyWriter {
             Self::validate_preserved_entry(entry)?;
         }
 
-        let effective_denies = Self::merge_gpo_entries(deny_hardware_ids, preserved_third_party_denies);
-        let effective_allows = Self::merge_gpo_entries(allow_hardware_ids, preserved_third_party_allows);
+        let effective_denies =
+            Self::merge_gpo_entries(deny_hardware_ids, preserved_third_party_denies);
+        let effective_allows =
+            Self::merge_gpo_entries(allow_hardware_ids, preserved_third_party_allows);
 
         #[cfg(windows)]
         {
@@ -357,7 +350,9 @@ impl GpoPolicyWriter {
                 )
             };
             if hr < 0 || gpo_raw.is_null() {
-                return Err(format!("CoCreateInstance(CLSID_GroupPolicyObject) failed: HRESULT {hr:#X}"));
+                return Err(format!(
+                    "CoCreateInstance(CLSID_GroupPolicyObject) failed: HRESULT {hr:#X}"
+                ));
             }
             let gpo = GpoObject(gpo_raw.cast());
             // SAFETY: Dereference valid vtable pointer from COM interface.
@@ -365,7 +360,9 @@ impl GpoPolicyWriter {
 
             // Open Local Machine GPO with registry load flag
             // SAFETY: Call OpenLocalMachineGPO through valid COM vtable.
-            let hr = unsafe { ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY) };
+            let hr = unsafe {
+                ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY)
+            };
             if hr < 0 {
                 return Err(format!("OpenLocalMachineGPO failed: HRESULT {hr:#X}"));
             }
@@ -373,9 +370,17 @@ impl GpoPolicyWriter {
             // Get Machine Registry root key in the GPO
             let mut h_gpo_root: HKEY = ptr::null_mut();
             // SAFETY: Call GetRegistryKey through valid COM vtable.
-            let hr = unsafe { ((*vtbl).GetRegistryKey)(gpo.0.cast::<c_void>(), GPO_SECTION_MACHINE, &mut h_gpo_root) };
+            let hr = unsafe {
+                ((*vtbl).GetRegistryKey)(
+                    gpo.0.cast::<c_void>(),
+                    GPO_SECTION_MACHINE,
+                    &mut h_gpo_root,
+                )
+            };
             if hr < 0 || h_gpo_root.is_null() {
-                return Err(format!("GetRegistryKey(GPO_SECTION_MACHINE) failed: HRESULT {hr:#X}"));
+                return Err(format!(
+                    "GetRegistryKey(GPO_SECTION_MACHINE) failed: HRESULT {hr:#X}"
+                ));
             }
             let _gpo_root_guard = KeyGuard(h_gpo_root);
 
@@ -465,15 +470,26 @@ impl GpoPolicyWriter {
                 // SAFETY: Dereference valid vtable pointer from COM interface.
                 let vtbl = unsafe { *gpo.0 };
                 // SAFETY: Call OpenLocalMachineGPO through valid COM vtable.
-                let hr = unsafe { ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY) };
+                let hr = unsafe {
+                    ((*vtbl).OpenLocalMachineGPO)(gpo.0.cast::<c_void>(), GPO_OPEN_LOAD_REGISTRY)
+                };
                 if hr >= 0 {
                     let mut h_gpo_root: HKEY = ptr::null_mut();
                     // SAFETY: Call GetRegistryKey through valid COM vtable.
-                    let hr = unsafe { ((*vtbl).GetRegistryKey)(gpo.0.cast::<c_void>(), GPO_SECTION_MACHINE, &mut h_gpo_root) };
+                    let hr = unsafe {
+                        ((*vtbl).GetRegistryKey)(
+                            gpo.0.cast::<c_void>(),
+                            GPO_SECTION_MACHINE,
+                            &mut h_gpo_root,
+                        )
+                    };
                     if hr >= 0 && !h_gpo_root.is_null() {
                         let _gpo_root_guard = KeyGuard(h_gpo_root);
                         if effective_denies.is_empty() && effective_allows.is_empty() {
-                            let _ = Self::clean_compound_restrictions_hive(h_gpo_root, GPO_RESTRICTIONS_SUBKEY);
+                            let _ = Self::clean_compound_restrictions_hive(
+                                h_gpo_root,
+                                GPO_RESTRICTIONS_SUBKEY,
+                            );
                         } else {
                             let _ = Self::write_compound_restrictions_hive(
                                 h_gpo_root,
@@ -499,7 +515,10 @@ impl GpoPolicyWriter {
 
             // Clean or preserve direct HKLM registry path
             if effective_denies.is_empty() && effective_allows.is_empty() {
-                let _ = Self::clean_compound_restrictions_hive(HKEY_LOCAL_MACHINE, HKLM_RESTRICTIONS_PATH);
+                let _ = Self::clean_compound_restrictions_hive(
+                    HKEY_LOCAL_MACHINE,
+                    HKLM_RESTRICTIONS_PATH,
+                );
             } else {
                 Self::write_compound_restrictions_hive(
                     HKEY_LOCAL_MACHINE,
@@ -529,7 +548,9 @@ impl GpoPolicyWriter {
             return Err(format!("preserved GPO entry '{entry}' has invalid length"));
         }
         if s.contains('\0') || s.contains('\n') || s.contains('\r') || s.contains('/') {
-            return Err(format!("preserved GPO entry '{entry}' contains forbidden characters"));
+            return Err(format!(
+                "preserved GPO entry '{entry}' contains forbidden characters"
+            ));
         }
         Ok(())
     }
@@ -572,7 +593,9 @@ impl GpoPolicyWriter {
         // Strict safety boundary: only allow USB or USBSTOR instance IDs
         let upper = trimmed.to_ascii_uppercase();
         if !upper.starts_with("USBSTOR\\") && !upper.starts_with("USB\\") {
-            return Err(format!("refusing to restart non-USB device instance: '{trimmed}'"));
+            return Err(format!(
+                "refusing to restart non-USB device instance: '{trimmed}'"
+            ));
         }
         if upper.contains("NVME")
             || upper.contains("VMW_")
@@ -581,7 +604,9 @@ impl GpoPolicyWriter {
             || upper.contains("IDE\\")
             || upper.contains("ACPI\\")
         {
-            return Err(format!("refusing to restart protected system device: '{trimmed}'"));
+            return Err(format!(
+                "refusing to restart protected system device: '{trimmed}'"
+            ));
         }
         if upper.contains("HID\\") || upper.contains("KBD") || upper.contains("MOU") {
             return Err(format!("refusing to restart input device: '{trimmed}'"));
@@ -617,7 +642,10 @@ impl GpoPolicyWriter {
                 Ok(output) => {
                     let out = String::from_utf8_lossy(&output.stdout);
                     // Pnputil typically returns 0 on success (or 3010 if restart needed)
-                    if !output.status.success() && !out.contains("restarted") && !out.contains("başarıyla") {
+                    if !output.status.success()
+                        && !out.contains("restarted")
+                        && !out.contains("başarıyla")
+                    {
                         // If restart-device reported failure, attempt remove + directed scan fallback
                         let _ = std::process::Command::new("pnputil.exe")
                             .arg("/remove-device")
@@ -663,7 +691,9 @@ impl GpoPolicyWriter {
             )
         };
         if rc != ERROR_SUCCESS || h_restr.is_null() {
-            return Err(format!("RegCreateKeyExW({subkey_path}) failed with Win32 error {rc}"));
+            return Err(format!(
+                "RegCreateKeyExW({subkey_path}) failed with Win32 error {rc}"
+            ));
         }
         let _restr_guard = KeyGuard(h_restr);
 
@@ -825,10 +855,7 @@ impl GpoPolicyWriter {
     }
 
     #[cfg(windows)]
-    fn clean_compound_restrictions_hive(
-        root: HKEY,
-        subkey_path: &str,
-    ) -> Result<(), String> {
+    fn clean_compound_restrictions_hive(root: HKEY, subkey_path: &str) -> Result<(), String> {
         let wide_sub = to_wide(subkey_path);
         let mut h_restr: HKEY = ptr::null_mut();
         // SAFETY: Open the registry key to remove device restrictions.
@@ -874,14 +901,22 @@ impl GpoPolicyWriter {
         #[cfg(windows)]
         {
             // Dynamically load userenv.dll and call RefreshPolicyEx if available
-            type RefreshPolicyExFn = unsafe extern "system" fn(b_machine: BOOL, dw_options: u32) -> BOOL;
+            type RefreshPolicyExFn =
+                unsafe extern "system" fn(b_machine: BOOL, dw_options: u32) -> BOOL;
             let userenv_name = to_wide("userenv.dll");
             // SAFETY: standard DLL load and symbol lookup for optional policy refresh.
-            let h_mod = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(userenv_name.as_ptr()) };
+            let h_mod = unsafe {
+                windows_sys::Win32::System::LibraryLoader::LoadLibraryW(userenv_name.as_ptr())
+            };
             if !h_mod.is_null() {
                 let proc_name = c"RefreshPolicyEx";
                 // SAFETY: Get procedure address for RefreshPolicyEx.
-                let proc = unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(h_mod, proc_name.as_ptr().cast()) };
+                let proc = unsafe {
+                    windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                        h_mod,
+                        proc_name.as_ptr().cast(),
+                    )
+                };
                 if let Some(f) = proc {
                     // SAFETY: Transmute FARPROC to known function signature.
                     let refresh: RefreshPolicyExFn = unsafe { std::mem::transmute(f) };
@@ -913,10 +948,15 @@ mod tests {
 
     #[test]
     fn validate_hardware_id_accepts_valid_usb_ids() {
-        assert!(GpoPolicyWriter::validate_hardware_id("USBSTOR\\DiskKingstonDataTraveler_3.0____").is_ok());
+        assert!(
+            GpoPolicyWriter::validate_hardware_id("USBSTOR\\DiskKingstonDataTraveler_3.0____")
+                .is_ok()
+        );
         assert!(GpoPolicyWriter::validate_hardware_id("USB\\VID_0951&PID_1666").is_ok());
         assert!(GpoPolicyWriter::validate_hardware_id("USB\\VID_346D&PID_5678").is_ok());
-        assert!(GpoPolicyWriter::validate_hardware_id("SCSI\\Disk_____USB_SanDisk_3.2Gen1").is_ok());
+        assert!(
+            GpoPolicyWriter::validate_hardware_id("SCSI\\Disk_____USB_SanDisk_3.2Gen1").is_ok()
+        );
         // Generic storage identifiers must be rejected
         assert!(GpoPolicyWriter::validate_hardware_id("USBSTOR\\GenDisk").is_err());
         assert!(GpoPolicyWriter::validate_hardware_id("USBSTOR\\Disk").is_err());
@@ -931,7 +971,12 @@ mod tests {
         assert!(GpoPolicyWriter::restart_device_instance("NVME\\DiskVMware_Virtual_NVMe").is_err());
         assert!(GpoPolicyWriter::restart_device_instance("HID\\VID_046D&PID_C077").is_err());
         assert!(GpoPolicyWriter::restart_device_instance("USBSTOR\\Disk;calc.exe").is_err());
-        assert!(GpoPolicyWriter::restart_device_instance("USBSTOR\\Disk&Ven_VendorC&Prod_ProductCode&Rev_3.20\\0123456789").is_ok());
+        assert!(
+            GpoPolicyWriter::restart_device_instance(
+                "USBSTOR\\Disk&Ven_VendorC&Prod_ProductCode&Rev_3.20\\0123456789"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -952,7 +997,10 @@ mod tests {
     #[test]
     fn validate_hardware_id_rejects_system_disks_and_inputs() {
         assert!(GpoPolicyWriter::validate_hardware_id("SCSI\\DiskNVMe____").is_err());
-        assert!(GpoPolicyWriter::validate_hardware_id("IDE\\DiskVMware_Virtual_IDE_Hard_Drive").is_err());
+        assert!(
+            GpoPolicyWriter::validate_hardware_id("IDE\\DiskVMware_Virtual_IDE_Hard_Drive")
+                .is_err()
+        );
         assert!(GpoPolicyWriter::validate_hardware_id("PCI\\VEN_8086&DEV_1234").is_err());
         assert!(GpoPolicyWriter::validate_hardware_id("HID\\VID_046D&PID_C077").is_err());
         assert!(GpoPolicyWriter::validate_hardware_id("ACPI\\PNP0303").is_err());

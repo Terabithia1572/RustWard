@@ -220,7 +220,9 @@ fn harness(name: &str, auth_enforced: bool) -> Harness {
     let dir = TempDir::new(name);
     let db_path = dir.0.join("rustward.db");
     let clock = Arc::new(ManualClock::new(1_794_100_000_000));
-    let inv = Inv(Arc::new(Mutex::new(DeviceSnapshot::from_json(OBSERVED).unwrap())));
+    let inv = Inv(Arc::new(Mutex::new(
+        DeviceSnapshot::from_json(OBSERVED).unwrap(),
+    )));
     let pol = Pol(Arc::new(Mutex::new(PolicySnapshot::default())));
     let gpo = Arc::new(MockGpo::new(Arc::clone(&pol.0)));
     let store = Store::open(&db_path, clock.clone()).unwrap();
@@ -650,7 +652,11 @@ fn phase5_persistence_third_party_preservation_and_startup_reconcile() {
         })
         .collect();
     assert!(denies.contains(&third_party));
-    assert!(denies.iter().any(|s| s.to_ascii_uppercase().contains("KINGSTON")));
+    assert!(
+        denies
+            .iter()
+            .any(|s| s.to_ascii_uppercase().contains("KINGSTON"))
+    );
 
     // Subsequent reconcile with zero drift reports already_in_sync without extra GPO write.
     let calls_before = *h.gpo.apply_calls.lock().unwrap();
@@ -872,10 +878,9 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
         panic!();
     };
     assert!(
-        feed1
-            .items
-            .iter()
-            .any(|n| n.category == "deny_not_enforced_warning" && !n.title_tr.contains("Engellendi")),
+        feed1.items.iter().any(
+            |n| n.category == "deny_not_enforced_warning" && !n.title_tr.contains("Engellendi")
+        ),
         "unblocked denied device must emit honest warning, never 'Engellendi': {:?}",
         feed1.items
     );
@@ -1048,10 +1053,7 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
         panic!();
     };
     assert!(
-        amb_page
-            .events
-            .iter()
-            .all(|e| e.windows_user.is_none()),
+        amb_page.events.iter().all(|e| e.windows_user.is_none()),
         "ambiguous Windows user must never guess SYSTEM/wrong user"
     );
 

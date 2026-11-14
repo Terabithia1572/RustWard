@@ -1389,9 +1389,10 @@ fn operator_auth_lockout_role_deletion_and_recovery_lifecycle() {
     assert!(s.has_any_users().unwrap());
 
     // Cannot create a second initial admin once setup is completed.
-    assert!(s
-        .create_initial_admin("second", "Second", &admin_hash, &sealed)
-        .is_err());
+    assert!(
+        s.create_initial_admin("second", "Second", &admin_hash, &sealed)
+            .is_err()
+    );
 
     // Cannot delete the last admin.
     assert!(s.delete_app_user("secadmin", "secadmin").is_err());

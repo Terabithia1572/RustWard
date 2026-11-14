@@ -561,7 +561,12 @@ fn settings_from(v: &SettingsView) -> Result<AppSettings, IpcError> {
 }
 
 fn event_filter(q: &EventQuery) -> Result<EventFilter, IpcError> {
-    let min_severity = match q.min_severity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let min_severity = match q
+        .min_severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(s) => Some(
             Severity::parse(s)
                 .ok_or_else(|| IpcError::new(ErrorCode::InvalidRequest, "invalid min_severity"))?,
@@ -1508,13 +1513,13 @@ impl AppService {
                         policy_revision.as_deref(),
                         Some(eff_dec),
                         Some("simulated"),
-                        Some((
-                            "reason",
-                            serde_json::json!(json_code(&dec.reason, "code")),
-                        )),
+                        Some(("reason", serde_json::json!(json_code(&dec.reason, "code")))),
                     );
                     if let Some(obj) = det.as_object_mut() {
-                        obj.insert("verdict".into(), serde_json::json!(verdict_code(dec.verdict)));
+                        obj.insert(
+                            "verdict".into(),
+                            serde_json::json!(verdict_code(dec.verdict)),
+                        );
                         obj.insert("summary_tr".into(), serde_json::json!(e.summary_tr));
                     }
                     event(
@@ -2447,11 +2452,9 @@ impl Handler for AppService {
             Request::ChangePassword {
                 current_password,
                 new_password,
-            } => self.change_operator_password(
-                session_ctx.as_ref(),
-                current_password,
-                new_password,
-            ),
+            } => {
+                self.change_operator_password(session_ctx.as_ref(), current_password, new_password)
+            }
             Request::ResetPasswordWithRecovery {
                 username,
                 recovery_key,
@@ -2877,9 +2880,7 @@ impl Handler for AppService {
                     self.rollback_compound_policy_direct(identity, actor_override.as_deref())?;
                 Ok(ResponseBody::CompoundPolicyPlan(Box::new(plan)))
             }
-            Request::RecoverDevice { device_key } => {
-                self.recover_device(device_key, identity)
-            }
+            Request::RecoverDevice { device_key } => self.recover_device(device_key, identity),
             Request::SetWorkstationId {
                 workstation_id,
                 expected_policy_version,

@@ -1085,7 +1085,12 @@ impl Store {
             where_sql.push_str(" AND kind = ?");
             args.push(k.to_owned().into());
         }
-        if let Some(d) = f.device_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = f
+            .device_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(" AND device_key = ?");
             args.push(d.to_owned().into());
         }
@@ -1101,7 +1106,12 @@ impl Store {
             where_sql.push_str(" AND simulated = ?");
             args.push(i64::from(sim).into());
         }
-        if let Some(mfg) = f.manufacturer_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(mfg) = f
+            .manufacturer_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (lower(COALESCE(manufacturer_id, '')) = lower(?)
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1109,7 +1119,12 @@ impl Store {
             args.push(mfg.to_owned().into());
             args.push(mfg.to_owned().into());
         }
-        if let Some(dev) = f.device_query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dev) = f
+            .device_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (instr(lower(COALESCE(device_key, '')), lower(?)) > 0
                   OR instr(lower(COALESCE(device_name, '')), lower(?)) > 0
@@ -1120,7 +1135,12 @@ impl Store {
                 args.push(dev.to_owned().into());
             }
         }
-        if let Some(win) = f.windows_user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(win) = f
+            .windows_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (instr(lower(COALESCE(windows_user, '')), lower(?)) > 0
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1128,7 +1148,12 @@ impl Store {
             args.push(win.to_owned().into());
             args.push(win.to_owned().into());
         }
-        if let Some(dec) = f.effective_decision.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dec) = f
+            .effective_decision
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (lower(COALESCE(effective_decision, '')) = lower(?)
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1136,7 +1161,12 @@ impl Store {
             args.push(dec.to_owned().into());
             args.push(dec.to_owned().into());
         }
-        if let Some(actor) = f.actor_username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(actor) = f
+            .actor_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (instr(lower(COALESCE(actor_username, '')), lower(?)) > 0
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1914,7 +1944,13 @@ impl Store {
                  username, display_name, role, password_hash, recovery_hash_sealed,
                  failed_attempts, locked_until_ms, created_ms, updated_ms
              ) VALUES (?1, ?2, 'admin', ?3, ?4, 0, NULL, ?5, ?5)",
-            params![username, display_name, password_hash, recovery_hash_sealed, now],
+            params![
+                username,
+                display_name,
+                password_hash,
+                recovery_hash_sealed,
+                now
+            ],
         )?;
         let id = tx.last_insert_rowid();
         Self::append_event_tx(
@@ -2096,8 +2132,7 @@ impl Store {
         max_failures: u32,
         lockout_ms: i64,
     ) -> Result<AuthAttemptOutcome, StorageError> {
-        const DUMMY_PHC: &str =
-            "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const DUMMY_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let candidate_user = username.trim();
         let now = self.clock.now_ms();
         let tx = self

@@ -641,7 +641,10 @@ mod tests {
         assert!(reg.count() >= 40);
         assert_eq!(reg.lookup_vid(0x0951), Some("Kingston Technology"));
         assert_eq!(reg.lookup_vid_hex("0781"), Some("SanDisk Corp."));
-        assert_eq!(reg.lookup_vid_hex("1058"), Some("Western Digital Technologies, Inc."));
+        assert_eq!(
+            reg.lookup_vid_hex("1058"),
+            Some("Western Digital Technologies, Inc.")
+        );
         assert_eq!(reg.lookup_vid_hex("ffff"), None);
 
         let search_results = reg.search("Kingston");

@@ -378,7 +378,9 @@ pub fn validate_storage_hardware_id(id: &str) -> Result<(), &'static str> {
         return Err("system disk and internal buses are strictly protected and cannot be targeted");
     }
     if upper.starts_with("HID\\") || upper.contains("KBD") || upper.contains("MOU") {
-        return Err("input devices (keyboard, mouse) are strictly protected and cannot be targeted");
+        return Err(
+            "input devices (keyboard, mouse) are strictly protected and cannot be targeted",
+        );
     }
     Ok(())
 }
