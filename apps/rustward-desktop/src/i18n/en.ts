@@ -330,7 +330,6 @@ export const en: Record<TKey, string> = {
   "readiness.actual": "Actual enforcement status",
   "readiness.verified": "Read/write denial verified",
   "readiness.activation": "Activation",
-  "readiness.activationDisabled": "Disabled in this build (ACTIVATION_ENABLED = false). Activation needs Windows validation and a separate administrator authorization.",
   "readiness.activateButton": "Activate policy",
   "readiness.inspection": "Windows policy inspection",
   "readiness.source.windows_registry_read_only": "Windows registry (read-only)",

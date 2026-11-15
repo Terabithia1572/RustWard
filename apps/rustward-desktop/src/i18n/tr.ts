@@ -327,7 +327,6 @@ export const tr = {
   "readiness.actual": "Gerçek uygulama durumu",
   "readiness.verified": "Okuma/yazma engeli doğrulandı",
   "readiness.activation": "Etkinleştirme",
-  "readiness.activationDisabled": "Bu sürümde devre dışı (ACTIVATION_ENABLED = false). Etkinleştirme için Windows doğrulaması ve ayrı yönetici yetkisi gerekir.",
   "readiness.activateButton": "Politikayı etkinleştir",
   "readiness.inspection": "Windows politika incelemesi",
   "readiness.source.windows_registry_read_only": "Windows kayıt defteri (yalnızca okuma)",

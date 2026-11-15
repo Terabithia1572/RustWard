@@ -33,8 +33,9 @@
        The MSI is NOT installed. Install it only on a disposable test VM.
 
   It does NOT change Windows: no service installation, no registry or Group
-  Policy change, no device or driver change. USB enforcement stays disabled
-  (ACTIVATION_ENABLED = false); the application cannot block USB devices.
+  Policy change, no device or driver change. The build runs none of the
+  executables it produces. (The installed product can change Windows policy
+  only after an administrator turns on automatic application.)
 
   Logs: build-logs\<timestamp>\ (kept). Exit code 0 = everything built and
   verified; 3 = executables ready but the MSI failed; anything else = failure
