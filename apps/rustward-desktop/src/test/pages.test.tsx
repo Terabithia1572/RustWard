@@ -269,7 +269,7 @@ describe("Diagnostics", () => {
     const { user } = setup("diagnostics");
     await user.click(await screen.findByRole("button", { name: "Simülasyonu çalıştır" }));
     expect(await screen.findByTestId("simulation-result")).toHaveTextContent("2 aygıt değerlendirildi: 1 simüle izin, 1 simüle ret");
-    expect(screen.getByText("Bu sürümde devre dışı (yalnızca kuru çalıştırma)")).toBeInTheDocument();
+    expect(screen.getByText(/Kullanılmıyor \(eski plan etkinleştirme yolu\)/)).toBeInTheDocument();
   });
 });
 
@@ -382,9 +382,10 @@ describe("Enforcement readiness (read-only)", () => {
     expect(await screen.findByText("Uygulama Hazırlığı (salt okunur)")).toBeInTheDocument();
     const actual = screen.getByTestId("actual-enforcement");
     expect(actual).toHaveTextContent("Doğrulama bekleniyor — koruma etkin değil");
-    const button = screen.getByRole("button", { name: "Politikayı etkinleştir" });
-    expect(button).toBeDisabled();
-    expect(screen.getByText(/ACTIVATION_ENABLED = false/)).toBeInTheDocument();
+    // The page states the real switch, not a build constant, and offers no
+    // "activate" button of its own.
+    expect(screen.queryByRole("button", { name: "Politikayı etkinleştir" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("auto-apply-state")).toHaveTextContent("Kapalı: RustWard Windows politikasını değiştirmez");
     // Only read-only requests were made (no privileged request at all).
     expect(state.calls.some((c) => c.type === "get_enforcement_readiness")).toBe(true);
     expect(state.calls.filter((c) => PRIVILEGED.has(c.type))).toEqual([]);

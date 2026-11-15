@@ -458,7 +458,9 @@ export function SettingsPage({ settings, onSaved }: { settings: SettingsView | n
     if (!retentionOk || !refreshOk || !idleOk) return;
     const payload: SettingsView = {
       ...draft,
-      reconcile_on_startup: draft.reconcile_on_startup ?? true,
+      automatic_application_enabled: draft.automatic_application_enabled ?? false,
+      // Startup re-application is meaningless (and never runs) while the master switch is off.
+      reconcile_on_startup: (draft.automatic_application_enabled ?? false) && (draft.reconcile_on_startup ?? false),
       session_idle_timeout_minutes: idleMinutes,
       notify_on_blocked: draft.notify_on_blocked ?? true,
       notify_on_unblocked_warning: draft.notify_on_unblocked_warning ?? true,
@@ -556,10 +558,48 @@ export function SettingsPage({ settings, onSaved }: { settings: SettingsView | n
               />
               <div className="text-xs text-slate-700 dark:text-slate-300">{t("settings.notifyOnUnblockedWarning")}</div>
             </div>
+          </div>
+        </Card>
+        <Card
+          title={t("settings.autoApply.title")}
+          actions={
+            <Badge tone={draft.automatic_application_enabled ? "warning" : "neutral"}>
+              {draft.automatic_application_enabled ? t("settings.autoApply.on") : t("settings.autoApply.off")}
+            </Badge>
+          }
+        >
+          <div className="space-y-3" data-testid="auto-apply-settings">
+            <div className="flex items-start gap-3">
+              <Toggle
+                checked={draft.automatic_application_enabled ?? false}
+                disabled={readOnly}
+                onChange={(v) =>
+                  setDraft({
+                    ...draft,
+                    automatic_application_enabled: v,
+                    reconcile_on_startup: v ? (draft.reconcile_on_startup ?? false) : false,
+                  })
+                }
+                label={t("settings.autoApply.toggle")}
+              />
+              <div>
+                <div className="text-sm font-medium">{t("settings.autoApply.toggle")}</div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">{t("settings.autoApply.hint")}</p>
+              </div>
+            </div>
+            {(draft.automatic_application_enabled ?? false) && !(current?.automatic_application_enabled ?? false) && (
+              <p
+                className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                role="alert"
+                data-testid="auto-apply-warning"
+              >
+                {t("settings.autoApply.warning")}
+              </p>
+            )}
             <div className="flex items-start gap-3 border-t border-slate-100 pt-3 dark:border-slate-800">
               <Toggle
-                checked={draft.reconcile_on_startup ?? true}
-                disabled={readOnly}
+                checked={(draft.automatic_application_enabled ?? false) && (draft.reconcile_on_startup ?? false)}
+                disabled={readOnly || !(draft.automatic_application_enabled ?? false)}
                 onChange={(v) => setDraft({ ...draft, reconcile_on_startup: v })}
                 label={t("settings.reconcileOnStartup")}
               />

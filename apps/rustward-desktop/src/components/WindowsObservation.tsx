@@ -53,6 +53,33 @@ export function EvidenceBadge({ o }: { o: ObservedDevice }) {
   return <Badge tone="neutral">{t("obs.evidence.none")}</Badge>;
 }
 
+const ACCESS_PRIMARY = [
+  "installation_denied_by_windows",
+  "driver_failed_other_reason",
+  "accessible_untested",
+  "installation_allowed",
+  "not_connected",
+  "detected",
+] as const;
+
+/**
+ * What is known about access to the device. Read and write are never tested
+ * by RustWard, and the line always says so.
+ */
+export function AccessLine({ o }: { o: ObservedDevice }) {
+  const { t, tx } = useI18n();
+  const states = o.access_states;
+  if (!states || states.length === 0) return null;
+  const primary = ACCESS_PRIMARY.find((s) => states.includes(s));
+  return (
+    <div data-testid="access-states" data-states={states.join(" ")}>
+      <span className="text-slate-500">{t("access.label")}: </span>
+      {primary ? tx("access", primary) : "—"}
+      <span className="text-slate-500"> · {t("access.rwNotTested")}</span>
+    </div>
+  );
+}
+
 /** Compact Windows status for a device table cell. */
 export function WindowsStatusCell({
   v,
@@ -73,6 +100,7 @@ export function WindowsStatusCell({
         {o.label_status_tr}
       </div>
       <EvidenceBadge o={o} />
+      <AccessLine o={o} />
       {o.hardware_id && (
         <div
           className="break-all font-mono text-[10px] text-slate-500"

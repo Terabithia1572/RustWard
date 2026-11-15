@@ -7,6 +7,7 @@ import { useI18n } from "../i18n";
 import { useResource } from "../lib/hooks";
 import { useDeviceEpoch } from "../lib/watch";
 import { EventRow } from "./Audit";
+import { LifecyclePanel } from "../components/Lifecycle";
 
 const protectionTone: Record<string, Tone> = {
   unknown: "neutral",
@@ -120,8 +121,10 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
               data-testid="protection-category"
               data-category={d.protection_category}
               className={`rounded-lg border p-3.5 text-sm ${
-                d.protection_category === "protection_active" || d.protection_category === "policy_applied_no_target"
+                d.protection_category === "protection_active"
                   ? "border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-100"
+                  : d.protection_category === "policy_applied_no_target"
+                    ? "border-sky-300 bg-sky-50 text-sky-950 dark:border-sky-800 dark:bg-sky-950/30 dark:text-sky-100"
                   : d.protection_category === "protection_partial" || d.protection_category === "pending_apply"
                     ? "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"
                     : "border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-100"
@@ -131,8 +134,10 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
                 <div className="flex flex-wrap items-center gap-2 font-semibold">
                   <Badge
                     tone={
-                      d.protection_category === "protection_active" || d.protection_category === "policy_applied_no_target"
+                      d.protection_category === "protection_active"
                         ? "success"
+                        : d.protection_category === "policy_applied_no_target"
+                          ? "info"
                         : d.protection_category === "protection_partial" || d.protection_category === "pending_apply"
                           ? "warning"
                           : "neutral"
@@ -146,7 +151,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
                 </div>
                 {d.approved_policy_version != null && (
                   <span className="font-mono text-xs opacity-80">
-                    Onaylı GPO v{d.approved_policy_version}
+                    {t("dash.approvedRevision", { version: d.approved_policy_version })}
                   </span>
                 )}
               </div>
@@ -157,11 +162,12 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
               )}
               {d.startup_reconcile_status && (
                 <p className="mt-1 font-mono text-[11px] opacity-75">
-                  Açılış mutabakatı: {d.startup_reconcile_status}
+                  {t("dash.startupReconcile")}: {d.startup_reconcile_status}
                 </p>
               )}
             </section>
           )}
+          <LifecyclePanel l={d.lifecycle} />
           <ProtectionPanel p={d.windows_protection} />
           {d.windows_protection?.summary && <SummaryTiles s={d.windows_protection.summary} />}
           {d.windows_protection?.blockers && d.windows_protection.blockers.length > 0 && (

@@ -22,7 +22,7 @@ describe("Dashboard protection status (Koruma durumu)", () => {
     expect(p).toHaveAttribute("data-state", "inactive");
     expect(p).toHaveTextContent("Windows koruması etkin değil");
     expect(p).toHaveTextContent("Gerçek engel kanıtı yok");
-    expect(p).toHaveTextContent("Otomatik uygulama: kullanılamıyor");
+    expect(p).toHaveTextContent("Otomatik uygulama kapalı — RustWard Windows'u değiştirmez");
     expect(screen.getByText("RustWard politika simülasyonu")).toBeInTheDocument();
   });
 

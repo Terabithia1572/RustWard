@@ -187,11 +187,19 @@ describe("V1.1 Manufacturers dynamic plan, retroactive toggle and bulk actions",
 });
 
 describe("V1.1 Settings, users CRUD and audit metadata", () => {
-  it("persists V1.1 startup reconciliation & idle timeout settings", async () => {
+  it("keeps automatic application off by default and saves an explicit opt-in with the idle timeout", async () => {
     const { user, state } = renderApp("settings");
-    const startupToggle = await screen.findByRole("switch", { name: "Son onaylanan USB politikasını Windows açılışında uygula." });
-    expect(startupToggle).toHaveAttribute("aria-checked", "true");
-    await user.click(startupToggle);
+    const master = await screen.findByRole("switch", { name: "RustWard'ın Windows politikasını ve cihazları değiştirmesine izin ver" });
+    const startupToggle = screen.getByRole("switch", { name: "Hizmet başlarken son onaylanan politikayı yeniden uygula" });
+    // Off by default; unattended startup writes cannot be chosen while it is off.
+    expect(master).toHaveAttribute("aria-checked", "false");
+    expect(startupToggle).toHaveAttribute("aria-checked", "false");
+    expect(startupToggle).toBeDisabled();
+    expect(screen.queryByTestId("auto-apply-warning")).not.toBeInTheDocument();
+
+    await user.click(master);
+    expect(screen.getByTestId("auto-apply-warning")).toHaveTextContent("Aygıt Yükleme Kısıtlamalarını yazabilir");
+    expect(startupToggle).not.toBeDisabled();
 
     const idleInput = screen.getByLabelText("Oturum boşta kalma kilidi (dakika)");
     await user.clear(idleInput);
@@ -203,6 +211,7 @@ describe("V1.1 Settings, users CRUD and audit metadata", () => {
       expect(updates.length).toBe(1);
       expect(updates[0]).toMatchObject({
         settings: {
+          automatic_application_enabled: true,
           reconcile_on_startup: false,
           session_idle_timeout_minutes: 30,
         },
@@ -272,14 +281,14 @@ describe("V1.1 About page and Phase 13 protection banners", () => {
     });
 
     await screen.findByTestId("protection-category");
-    expect(screen.getByTestId("protection-category")).toHaveTextContent("GPO Koruma Etkin ve Doğrulandı");
+    expect(screen.getByTestId("protection-category")).toHaveTextContent("Windows engeli gözlendi ve doğrulandı");
     expect(screen.queryByTestId("not-validated-banner")).not.toBeInTheDocument();
   });
 
-  it("shows policy_applied_no_target accurately without claiming unverified total denial", async () => {
+  it("shows an applied policy as applied, never as verified protection", async () => {
     renderApp("dashboard", {
       dashboardOverrides: {
-        protection_verified: true,
+        protection_verified: false,
         protection_category: "policy_applied_no_target",
         enforcement_state: "enforced",
         not_validated_banner: null,
@@ -287,7 +296,84 @@ describe("V1.1 About page and Phase 13 protection banners", () => {
     });
 
     await screen.findByTestId("protection-category");
-    expect(screen.getByTestId("protection-category")).toHaveTextContent("GPO Politikası Uygulandı (Hedef Cihaz Bağlı Değil)");
-    expect(screen.queryByTestId("not-validated-banner")).not.toBeInTheDocument();
+    expect(screen.getByTestId("protection-category")).toHaveTextContent(
+      "Politika uygulandı ve doğrulandı — gerçek engel henüz gözlenmedi",
+    );
+    // An applied policy that has not blocked anything is not "protection verified".
+    expect(document.body.textContent).not.toContain("Windows engeli doğrulandı");
+    expect(document.body.textContent).not.toContain("GPO Koruma Etkin");
+  });
+
+  const life = (state: string, over: Record<string, unknown> = {}) => ({
+    state,
+    label_tr: `TR ${state}`,
+    label_en: `EN ${state}`,
+    detail_tr: `ayrıntı ${state}`,
+    detail_en: `detail ${state}`,
+    evidence: "windows",
+    verified_enforcement: state === "verified_enforced",
+    denied_now: state === "verified_enforced" ? 1 : 0,
+    since_ms: 1_794_100_000_000,
+    previous_state: null,
+    workflow_transition: true,
+    ...over,
+  });
+
+  it("shows the lifecycle state and marks only the reached step as current", async () => {
+    renderApp("dashboard", {
+      dashboardOverrides: {
+        protection_verified: false,
+        protection_category: "policy_applied_no_target",
+        not_validated_banner: null,
+        lifecycle: life("verification_pending", { previous_state: "awaiting_administrator" }),
+      },
+    });
+    const panel = await screen.findByTestId("lifecycle");
+    expect(panel).toHaveAttribute("data-state", "verification_pending");
+    expect(within(panel).getByTestId("lifecycle-label")).toHaveTextContent("TR verification_pending");
+    expect(within(panel).getByTestId("lifecycle-detail")).toHaveTextContent("ayrıntı verification_pending");
+    const steps = within(panel).getAllByRole("listitem");
+    expect(steps.map((s) => s.getAttribute("data-step-state"))).toEqual(["done", "done", "done", "current", "todo"]);
+    expect(within(panel).getByText(/Önceki durum: Yönetici bekleniyor/)).toBeInTheDocument();
+    // An applied, read-back policy is not shown as verified protection anywhere.
+    expect(screen.getByTestId("shell-lifecycle")).toHaveAttribute("data-state", "verification_pending");
+    expect(document.body.textContent).not.toContain("Windows engeli doğrulandı");
+  });
+
+  it("the lifecycle overrides a stale verified flag: no green shield without verified enforcement", async () => {
+    renderApp("dashboard", {
+      dashboardOverrides: {
+        // An older or inconsistent payload claiming verification.
+        protection_verified: true,
+        protection_category: "protection_active",
+        not_validated_banner: null,
+        lifecycle: life("applied", { workflow_transition: false }),
+      },
+    });
+    const panel = await screen.findByTestId("lifecycle");
+    expect(panel).toHaveAttribute("data-state", "applied");
+    expect(within(panel).getByText("İş akışı dışında değişti")).toBeInTheDocument();
+    expect(screen.getByTestId("shell-lifecycle")).toHaveTextContent("Uygulandı, doğrulanmadı");
+  });
+
+  it("marks a verified Windows denial as the final step", async () => {
+    renderApp("dashboard", {
+      dashboardOverrides: {
+        protection_verified: true,
+        protection_category: "protection_active",
+        not_validated_banner: null,
+        lifecycle: life("verified_enforced"),
+      },
+    });
+    const panel = await screen.findByTestId("lifecycle");
+    const steps = within(panel).getAllByRole("listitem");
+    expect(steps[4]).toHaveAttribute("aria-current", "step");
+    expect(screen.getByTestId("shell-lifecycle")).toHaveTextContent("Windows engeli doğrulandı");
+  });
+
+  it("renders no lifecycle panel for a service that does not report one", async () => {
+    renderApp("dashboard");
+    await screen.findByTestId("protection-category").catch(() => null);
+    await waitFor(() => expect(screen.queryByTestId("lifecycle")).not.toBeInTheDocument());
   });
 });

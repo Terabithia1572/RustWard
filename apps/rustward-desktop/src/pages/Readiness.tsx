@@ -7,14 +7,13 @@ import { GuidedSessionCard } from "../components/GuidedSession";
 import { BlockerList, SummaryTiles } from "../components/Assessment";
 import { useDeviceEpoch } from "../lib/watch";
 import { ObservationCard } from "../components/WindowsObservation";
-import { Lock } from "lucide-react";
 import type {
   EnforcementReadinessView,
   PolicyConflict,
   PolicyInspection,
   RegData,
 } from "../api/types";
-import { Badge, Button, Card, DecisionBadge, Empty, ErrorNotice, Loading, PageHeader, Stat, type Tone } from "../components/ui";
+import { Badge, Card, DecisionBadge, Empty, ErrorNotice, Loading, PageHeader, Stat, type Tone } from "../components/ui";
 import { useI18n } from "../i18n";
 import type { TKey } from "../i18n/tr";
 import { useResource } from "../lib/hooks";
@@ -280,14 +279,14 @@ export function ReadinessPage() {
                   {v.actual_enforcement.verified_protection ? t("common.yes") : t("common.no")}
                 </Badge>
               </Row>
-              <Row label={t("readiness.activation")}>
-                <Button disabled icon={<Lock className="size-4" aria-hidden />} aria-describedby="activation-disabled">
-                  {t("readiness.activateButton")}
-                </Button>
+              <Row label={t("readiness.autoApply")}>
+                <Badge tone={prot?.automated_apply_available ? "warning" : "neutral"}>
+                  {prot?.automated_apply_available ? t("settings.autoApply.on") : t("settings.autoApply.off")}
+                </Badge>
               </Row>
             </dl>
-            <p id="activation-disabled" className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              {t("readiness.activationDisabled")}
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300" data-testid="auto-apply-state">
+              {prot?.automated_apply_available ? t("readiness.autoApplyOn") : t("readiness.autoApplyOff")}
             </p>
           </Card>
 

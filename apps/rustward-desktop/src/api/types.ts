@@ -44,6 +44,8 @@ export interface SettingsView {
   notifications_enabled: boolean;
   audit_retention_days: number;
   inventory_refresh_seconds: number;
+  /** Master switch: RustWard may change Windows policy and devices. Off by default. */
+  automatic_application_enabled?: boolean;
   reconcile_on_startup?: boolean;
   session_idle_timeout_minutes?: number;
   notify_on_blocked?: boolean;
@@ -285,6 +287,46 @@ export interface EventView {
   hash?: string;
 }
 
+export type LifecycleState =
+  | "simulation"
+  | "policy_draft"
+  | "prepared"
+  | "awaiting_administrator"
+  | "applied"
+  | "verification_pending"
+  | "verified_enforced"
+  | "verification_failed"
+  | "rollback_pending"
+  | "rolled_back"
+  | "unknown";
+
+export interface LifecycleView {
+  state: LifecycleState | string;
+  label_tr: string;
+  label_en: string;
+  detail_tr: string;
+  detail_en: string;
+  /** `windows` or `preview`. */
+  evidence: string;
+  /** True only in `verified_enforced`. */
+  verified_enforcement: boolean;
+  denied_now: number;
+  since_ms: number | null;
+  previous_state: string | null;
+  workflow_transition: boolean;
+}
+
+export type DeviceAccessState =
+  | "detected"
+  | "not_connected"
+  | "installation_allowed"
+  | "installation_denied_by_windows"
+  | "driver_failed_other_reason"
+  | "inaccessible"
+  | "accessible_untested"
+  | "read_not_tested"
+  | "write_not_tested";
+
 export interface DashboardView {
   enforcement_state: string;
   enforcement_label_tr: string;
@@ -296,6 +338,8 @@ export interface DashboardView {
   pending_policy_apply?: boolean;
   approved_policy_version?: number | null;
   startup_reconcile_status?: string | null;
+  /** Explicit enforcement lifecycle (absent from services before 1.1.1). */
+  lifecycle?: LifecycleView;
   not_validated_banner: string | null;
   service: ServiceStatusView;
   workstation_id: string;
@@ -787,6 +831,8 @@ export interface ObservedDevice {
   driver_installed: boolean | null;
   states: ObservedState[];
   evidence: EvidenceLevel;
+  /** What is known about access (absent from services before 1.1.1). */
+  access_states?: DeviceAccessState[];
   label_rustward_tr: string;
   label_policy_tr: string;
   label_status_tr: string;

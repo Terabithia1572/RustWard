@@ -78,13 +78,19 @@ function Shell({
   onLogout: () => Promise<void>;
   onOpenExit: () => void;
 }) {
-  const { lang, t } = useI18n();
+  const { lang, t, tx } = useI18n();
   const auth = useAuth();
   const epoch = useDeviceEpoch();
   const dashRes = useResource((api) => api.dashboard(), `shell-dash-${epoch}`);
   const d = dashRes.data;
   const cat = d?.protection_category;
-  const gpoVerified = d?.protection_verified === true || cat === "protection_active" || cat === "policy_applied_no_target";
+  // Verified = Windows was observed denying a device. A policy that is
+  // applied but has not blocked anything yet is shown as such, not as protection.
+  // The service's lifecycle is the authority; the category fallback is for
+  // services older than 1.1.1.
+  const life = d?.lifecycle;
+  const gpoVerified = life ? life.verified_enforcement : d?.protection_verified === true || cat === "protection_active";
+  const policyOnly = !gpoVerified && cat === "policy_applied_no_target";
   const gpoPartial = !gpoVerified && cat === "protection_partial";
   const isReadOnly = Boolean(auth?.auth_enforced && auth.authenticated && auth.current_user?.role === "read_only");
 
@@ -126,17 +132,21 @@ function Shell({
           ) : (
             <Cpu className="size-3.5" aria-hidden />
           )}
-          {gpoVerified
-            ? cat === "policy_applied_no_target"
+          {life ? (
+            <span data-testid="shell-lifecycle" data-state={life.state}>
+              {tx("life.state", life.state)}
+            </span>
+          ) : gpoVerified
+            ? t("shell.protectionVerified")
+            : policyOnly
               ? t("dash.cat.policy_applied_no_target")
-              : "GPO Koruma Etkin"
-            : gpoPartial
+              : gpoPartial
               ? t("dash.cat.protection_partial")
               : `${t("badge.simulated")} · ${t("badge.notVerified")}`}
         </div>
       </nav>
       <main className="min-w-0 flex-1 overflow-y-auto">
-        {!gpoVerified && !gpoPartial && (
+        {!gpoVerified && !gpoPartial && !policyOnly && (
           <div
             role="status"
             data-testid="not-activated-warning"

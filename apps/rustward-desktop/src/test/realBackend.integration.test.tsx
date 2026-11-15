@@ -179,7 +179,7 @@ describe("real backend: blocked devices, audit, diagnostics", () => {
     expect(screen.getByText("Bağlı değil (yalnızca Windows hizmetinde)")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Simülasyonu çalıştır" }));
     expect(await screen.findByTestId("simulation-result")).toHaveTextContent(/aygıt değerlendirildi/);
-    expect(screen.getByText("Bu sürümde devre dışı (yalnızca kuru çalıştırma)")).toBeInTheDocument();
+    expect(screen.getByText(/Kullanılmıyor \(eski plan etkinleştirme yolu\)/)).toBeInTheDocument();
   });
 });
 
@@ -304,7 +304,7 @@ describe("real backend: enforcement readiness (read-only)", () => {
     expect(await screen.findByText("SENTETİK kayıt dosyası (geliştirme)")).toBeInTheDocument();
     expect(screen.getByText(/SYNTHETICVENDORTOOL/)).toBeInTheDocument();
     expect(screen.getByText("Çakışma yok.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Politikayı etkinleştir" })).toBeDisabled();
+    expect(screen.getByTestId("auto-apply-state")).toHaveTextContent(/Kapalı: RustWard Windows politikasını değiştirmez/);
     expect(within(screen.getByTestId("installed-table")).getAllByText("Reddedilen ama kurulu — elle düzeltme gerekli").length).toBe(
       v.installed.summary.denied_but_installed,
     );
