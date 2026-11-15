@@ -1,135 +1,135 @@
 # RustWard
 
-**Offline USB storage access control and Windows Local Group Policy enforcement for Windows 10/11 Pro.**
+**Offline USB storage access control for Windows 10/11 Pro, built on Windows
+Device Installation Restrictions.**
 
 [Türkçe](README_TR.md) · Developer: **Yunus İNAN**
 
-> **Status (V1.0.0, November 2026): VM-validated release (not production-certified).**
+> **Status — version 1.1.1 (November 2026): release candidate, not
+> production-certified.**
 >
-> - RustWard manages manufacturer-based USB storage rules (`Allow` / `Deny`) and compiles validated hardware identifiers into persistent **Windows Local Group Policy (`IGroupPolicyObject`)** restrictions (`DeviceInstall\Restrictions`).
-> - Verified in an isolated Windows 10 Pro 22H2 (Build 19045) VMware guest on simultaneous **Kingston DataTraveler 3.0 (USBSTOR)** and **SanDisk 3.2Gen1 (UASP/SCSI)** denial, independent **SanDisk Allow / Deny transitions** while Kingston remains blocked, and full clean policy rollback.
-> - Manufacturer identity is **self-reported** by USB descriptors and SCSI `INQUIRY` fields and is **not** cryptographically authenticated.
-> - Full privileged policy enforcement requires the installed Windows service (`RustWardService`) and Windows Administrator privileges.
-> - Internal system disks (NVMe/SCSI), VMware virtual disks, and HID input peripherals (keyboards/mice) are protected from restriction and restart.
+> - RustWard blocks USB storage of **listed brands** through Windows policy.
+>   **Unknown brands are not blocked by Windows**; RustWard only reports its
+>   own deny decision for them.
+> - Windows evidence exists from one Windows 10 Pro 22H2 virtual machine and
+>   for earlier builds. What has and has not been run for 1.1.1 is listed in
+>   [docs/TEST-RESULTS-V1.1.md](docs/TEST-RESULTS-V1.1.md).
+> - RustWard changes nothing in Windows after installation. An administrator
+>   either applies the prepared policy by hand, or turns on automatic
+>   application knowingly.
+> - Device identity is self-reported by the device and is never proof of
+>   authenticity.
+> - Binaries are **not code-signed**.
 
-## Contents
+## What it does
 
-- [Overview](#overview)
-- [Features](#features)
-- [Security model](#security-model)
-- [Architecture](#architecture)
-- [Technology stack](#technology-stack)
-- [Supported Windows versions](#supported-windows-versions)
-- [Installation](#installation)
-- [Build](#build)
-- [Testing](#testing)
-- [Known limitations](#known-limitations)
-- [Documentation](#documentation)
+| | |
+|---|---|
+| Inventory | Lists USB storage (USBSTOR and UASP/SCSI), other USB devices and internal disks from Windows itself, with identifiers, parent, driver state and problem code |
+| Policy | Brand rules (allow / deny) with default deny. Every decision is explained: identity, rule, reason, confidence, and whether Windows evidence backs it |
+| Enforcement | Compiles deny rules into Device Installation Restrictions. Windows does the blocking |
+| Verification | Reads the policy back and observes what Windows does with connected devices. Prepared, applied, verified and enforced are separate states |
+| Rollback | Removes only its own entries; verified by reading Windows |
+| Audit | Append-only, hash-chained local audit trail with filter, search, export and retention; mirrored to the Windows Event Log |
+| Languages | Turkish and English |
 
-## Overview
+## Target policy and real status
 
-RustWard targets standalone, air-gapped Windows workstations where external USB mass storage must be controlled per hardware manufacturer without requiring cloud connectivity or third-party kernel filter drivers:
-
-| Manufacturer / Category | Supported Enforcement (V1.0.0) | Verification Status |
+| Device category | Target | Status in 1.1.1 |
 |---|---|---|
-| SanDisk (USBSTOR & UASP/SCSI) | `Allow` / `Deny` transitions | **Verified in Windows 10 VM** |
-| Kingston (USBSTOR) | `Deny` / `Allow` transitions | **Verified in Windows 10 VM** |
-| Generic / Controller Vendors (`VendorC`, `Generic`) | `Deny` / Fail-closed classification | **Verified in Windows 10 VM** |
-| Other catalog brands (50+ entries) | Configured rule compilation & policy matrix | Generic / hardware-dependent |
-| Keyboards, mice, internal NVMe/SCSI disks | Never targeted (fail-safe excluded) | **Verified in Windows 10 VM** |
+| Kingston USB storage | Deny | Blocked by Windows once the policy is applied (observed in the VM with earlier builds) |
+| Seagate USB storage | Deny | Rules from public identifiers; never tested on a device |
+| SanDisk USB storage | Allow | Works: no rule blocks it |
+| TÜBİTAK / SIR II | Allow | No identifiers known; treated as unknown |
+| Unknown / other USB storage | Deny | **RustWard decision only — not blocked by Windows** |
+| Keyboards, mice, printers | Keep working | Never targeted |
+| Internal disks | Keep working | Excluded from every rule |
 
-## Features
+Details: [docs/DEVICE-POLICY.md](docs/DEVICE-POLICY.md),
+[docs/WINDOWS-ENFORCEMENT.md](docs/WINDOWS-ENFORCEMENT.md).
 
-- **Real Device Inventory:** Read-only SetupAPI enumeration of USB mass storage (`USBSTOR` and `UASPStor` / `SCSI`), peripherals, and internal disks. Captures VID/PID, hardware/compatible IDs, SCSI `INQUIRY` fields, parent USB instance chains, connection state, Windows PnP problem codes (`CM_PROB_*`), and timestamps without blocking concurrent IPC calls.
-- **Unified Multi-Manufacturer Policy Manager:**
-  - Compound Windows Local Group Policy (`IGroupPolicyObject`) compiler supporting simultaneous `DenyDeviceIDs` / `AllowDeviceIDs` rules with `DenyDeviceIDsRetroactive = 1`.
-  - Targeted recovery of newly-allowed USB devices (restarts blocked USB storage devnodes safely while leaving excluded internal disks and HID devices untouched).
-  - Transactional baseline backup and clean Group Policy rollback.
-- **UASP / SCSI & USBSTOR Enforcement:**
-  - Blocks both traditional USBSTOR drives (`USBSTOR\DiskKingstonDataTraveler_3.0____`) and modern USB Attached SCSI drives (`SCSI\Disk_____USB_SanDisk_3.2Gen1`).
-  - Strict generic ID guard rejects unsafe generic identifiers (`USBSTOR\GenDisk`, `SCSI\Disk`, `SCSI\DISK_____USB`, wildcard patterns `*`) from deny rules.
-- **Real Windows Observation & Audit Log:**
-  - Live read-only inspection of `DeviceInstall\Restrictions` registry values and SetupAPI PnP states.
-  - Hash-chained, append-only SQLite (WAL) audit database mirrored to the Windows Application Event Log (`RustWard` source).
-- **Bilingual Desktop UI:** Full Turkish default interface with English support.
+## Two ways to apply a policy
 
-## Security model
-
-- **Privilege separation:**
-  - `rustward-service.exe` runs as `LocalSystem` and owns the SQLite audit/policy store under `%ProgramData%\RustWard` (SYSTEM + Administrators ACL).
-  - The Tauri desktop UI connects over named pipes (`RustWard.Status.v1` read-only, `RustWard.Admin.v1` requiring an elevated Windows Administrator token).
-  - Refused unauthorized admin IPC requests are rate-limited and recorded in the audit log.
-- **No kernel driver required:** Uses built-in Microsoft Windows Device Installation Restrictions via COM `IGroupPolicyObject`.
-- **Honest identity boundaries:** Standard USB storage descriptors can be cloned or spoofed; RustWard reports hardware identity confidence transparently (`corroborated`, `single_source`, `conflicting`, `generic`, `missing`) and never claims cryptographic hardware attestation for plain mass-storage sticks.
-
-See [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) and [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
+| Route | Who changes Windows | Default |
+|---|---|---|
+| Administrator-guided | The administrator in `gpedit.msc`, from the checklist RustWard prepares; RustWard then verifies | Yes |
+| Automatic application | RustWard's service, on an administrator's command | Off. Must be turned on in Settings; see [docs/SECURITY-REVIEW-V1.1.md](docs/SECURITY-REVIEW-V1.1.md) |
 
 ## Architecture
 
 ```text
-Tauri 2 Desktop App (React, TypeScript, Tailwind)
-  ├──► \\.\pipe\RustWard.Status.v1 (Read-only status & observation)
-  └──► \\.\pipe\RustWard.Admin.v1  (Elevated Administrator policy control)
-         └──► rustward-service.exe (LocalSystem Windows Service)
-                ├─ rustward-app         requests, GPO apply/rollback orchestration
-                ├─ rustward-core        catalog, policy rules, classification
-                ├─ rustward-enforcement compound policy compiler, SetupAPI observer
-                ├─ rustward-windows     SetupAPI, IGroupPolicyObject COM, Event Log
-                ├─ rustward-ipc         named-pipe transport & caller verification
-                └─ rustward-storage     SQLite WAL store & SHA-256 audit hash chain
+Desktop application (Tauri 2, React, TypeScript) — one validated command
+  ├─► \\.\pipe\RustWard.Status.v1   read-only
+  └─► \\.\pipe\RustWard.Admin.v1    elevated administrators only
+        └─► rustward-service.exe (Windows service)
+              rustward-app          requests, sessions, workflow, lifecycle
+              rustward-core         classification, identification, policy
+              rustward-enforcement  policy plan, observer, state model
+              rustward-windows      SetupAPI, policy reader/writer, Event Log
+              rustward-ipc          typed requests, authorization, pipes
+              rustward-storage      SQLite, audit chain
 ```
 
-## Technology stack
+More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Rust (2024 edition), `windows-sys`, `windows-service`, SQLite (`rusqlite` bundled), Tauri 2, React 19, TypeScript, Tailwind CSS 4, Vitest, and WiX v3 (MSI). All frontend assets and USB vendor lookup data (`usb.ids`) are bundled for offline operation.
+## Install
 
-## Supported Windows versions
+1. Verify the SHA-256 value of `RustWard-v1.1.1-x64-Setup.msi` against
+   `SHA256SUMS.txt`.
+2. Run the MSI as administrator.
+3. Start RustWard as administrator and create the first RustWard
+   administrator account.
 
-| Component | Support Status |
-|---|---|
-| Operating System | Windows 10 Pro/Enterprise/Education x64 (verified on 22H2 build 19045 VMware guest); builds for Windows 11 x64 (unverified in full VM suite). |
-| Device Installation Policy Engine | Built-in Windows Local Group Policy (`gpedit.dll` / `IGroupPolicyObject`) — Pro, Enterprise, and Education editions (Windows Home lacks Group Policy client processing). |
-| Runtime Dependencies | Microsoft Edge WebView2 Runtime (offline installer bundled in MSI), VC++ runtime. |
-| Network Access | Not required (100% offline). |
-
-## Installation
-
-### MSI Installer (Recommended for Full Service Enforcement)
-
-1. Verify the SHA-256 checksum against `SHA256SUMS.txt`.
-2. Run `RustWard-v1.0.0-x64-Setup.msi` as **Administrator**.
-3. The MSI installs the desktop client, registers the `RustWard USB Depolama Denetimi` (`RustWardService`) LocalSystem service, creates the Event Log source, and provisions `%ProgramData%\RustWard`.
-4. Launch **RustWard** as Administrator to apply or roll back Windows Group Policy rules.
-
-### Portable Package (`RustWard-v1.0.0-Portable.zip`)
-
-The standalone `RustWard.exe` desktop binary is only a UI client and **cannot apply or enforce USB restrictions by itself** without the companion `rustward-service.exe` installed and running as a privileged Windows service (`LocalSystem`). Refer to the included `README-PORTABLE.txt` inside the archive for offline deployment and service installation instructions.
+There is no EXE installer. The portable ZIP is for inspection and offline
+transfer; it cannot install the service. Full instructions, upgrade and
+uninstall: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
 ## Build
 
-On Windows x64 with Rust (MSVC toolchain 1.90+), Visual Studio C++ Build Tools, Windows 10/11 SDK, Node.js 22 LTS, and WebView2:
+Windows x64 with Rust (MSVC), Visual Studio C++ Build Tools, Windows SDK,
+Node.js 22 and WebView2:
 
 ```cmd
 BUILD-RUSTWARD.cmd
 ```
 
-## Testing
+## Test
+
+```sh
+scripts/verify-all.sh          # every check that does not need Windows
+```
 
 ```powershell
 cargo test --workspace
 npm --prefix apps/rustward-desktop test -- --run
 ```
 
-Acceptance evidence is documented in [docs/ARGON4-PHASED-HOTFIX-ACCEPTANCE.md](docs/ARGON4-PHASED-HOTFIX-ACCEPTANCE.md) and [docs/TEST-RESULTS.md](docs/TEST-RESULTS.md).
-
-## Known limitations
-
-- **VM-validated V1.0.0 release:** Validated inside an isolated Windows 10 Pro VMware environment; physical fleet deployment and enterprise code-signing remain pending.
-- **No cryptographic USB authentication:** Manufacturer identification relies on self-reported USB VID/PID and SCSI `INQUIRY` fields.
-- **Install-time vs. class-wide enforcement:** Device Installation Restrictions with `DenyDeviceIDsRetroactive = 1` uninstall blocked devices at driver level; already-running sessions without device re-enumeration require a PnP restart (performed automatically on transitions where safe).
-- **Administrator privilege boundary:** Local Windows administrators can directly modify Group Policy outside RustWard; RustWard detects and audits external policy drift.
-- **Desktop notifications & persistent boot reconciliation:** Planned for V1.1.
+Results, split into passed, failed, skipped and blocked:
+[docs/TEST-RESULTS-V1.1.md](docs/TEST-RESULTS-V1.1.md).
 
 ## Documentation
 
-Full technical architecture, security reviews, and acceptance records reside in [`docs/`](docs/).
+| Document | Content |
+|---|---|
+| [INSTALLATION](docs/INSTALLATION.md) | Install, upgrade, uninstall, packages |
+| [ADMINISTRATOR-GUIDE](docs/ADMINISTRATOR-GUIDE.md) | Screens, states, both workflows, audit |
+| [DEVICE-POLICY](docs/DEVICE-POLICY.md) | Policy, identity and its limits |
+| [WINDOWS-ENFORCEMENT](docs/WINDOWS-ENFORCEMENT.md) | The Windows mechanism and what counts as proof |
+| [ROLLBACK-GUIDE](docs/ROLLBACK-GUIDE.md) | Three rollback routes |
+| [SECURITY-REVIEW-V1.1](docs/SECURITY-REVIEW-V1.1.md) | Findings and the verdict on automatic application |
+| [KNOWN-LIMITATIONS](docs/KNOWN-LIMITATIONS.md) | What does not work or is not verified |
+| [TEST-RESULTS-V1.1](docs/TEST-RESULTS-V1.1.md) | Test evidence |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | Components, types, state model |
+| [RELEASE-CHECKLIST](docs/RELEASE-CHECKLIST.md) | Steps before a tag |
+| [V1.1-COMPLETION-AUDIT](docs/V1.1-COMPLETION-AUDIT.md) · [V1.1-COMPLETION-REPORT](docs/V1.1-COMPLETION-REPORT.md) | State found, work done, what remains |
+
+Older documents in `docs/` (phase and acceptance records) are kept as
+history and describe earlier versions.
+
+## Versions
+
+| Tag | State |
+|---|---|
+| `v1.0.0` | First release. Unchanged and recoverable. |
+| `v1.1.0` | Sign-in, audit and notification features. Contains the safety defects listed in the security review. |
+| 1.1.1 | This branch. Not tagged until the release checklist is complete. |
