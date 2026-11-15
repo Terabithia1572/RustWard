@@ -582,6 +582,28 @@ pub fn event(e: &SecurityEvent, names: Names<'_>) -> String {
         "compound_enforcement_rollback_started" => {
             "Birleşik Windows Grup İlkesi geri alma işlemi başlatıldı.".into()
         }
+        "compound_enforcement_apply_unverified" => {
+            "Birleşik Windows Grup İlkesi yazıldı ancak Windows geri okunduğunda beklenen politika görülmedi; uygulandı olarak kaydedilmedi.".into()
+        }
+        "compound_enforcement_rollback_failed" => {
+            technical("Birleşik Windows Grup İlkesi geri alınamadı.", m)
+        }
+        "compound_enforcement_rollback_mismatch" => format!(
+            "Geri alma doğrulanamadı: {} RustWard engel kuralı hâlâ Windows'ta duruyor.",
+            nth(&n, 0)
+        ),
+        "automatic_application_enabled" => {
+            "Otomatik uygulama bir yönetici tarafından AÇILDI: RustWard artık yönetici onayıyla Windows politikasını değiştirebilir.".into()
+        }
+        "automatic_application_disabled" => {
+            "Otomatik uygulama bir yönetici tarafından KAPATILDI: RustWard Windows politikasını değiştirmez.".into()
+        }
+        "startup_policy_drift_detected" => {
+            "Hizmet başlangıcında Windows Grup İlkesi onaylı politikadan farklı bulundu; otomatik uygulama kapalı olduğu için hiçbir şey değiştirilmedi.".into()
+        }
+        "startup_reconcile_refused" => {
+            technical("Başlangıçta yeniden uygulama güvenlik denetimi nedeniyle reddedildi; Windows değiştirilmedi.", m)
+        }
         "compound_enforcement_rollback_verified" => {
             format!(
                 "Birleşik Windows Grup İlkesi geri alındı ({} üçüncü taraf engel kuralı kaldı).",
@@ -709,6 +731,21 @@ pub fn error(e: &IpcError, names: Names<'_>) -> Option<String> {
         "administrator rights (elevated) are required for this operation" => {
             Some("Bu işlem için yükseltilmiş yönetici hakları gerekir.")
         }
+        "the policy was written, but reading Windows back does not show the expected policy; it is not reported as applied" => {
+            Some(
+                "Politika yazıldı, ancak Windows geri okunduğunda beklenen politika görülmedi; uygulandı olarak bildirilmiyor.",
+            )
+        }
+        "the rollback was written, but RustWard deny rules are still present in Windows; it is not reported as rolled back" => {
+            Some(
+                "Geri alma yazıldı, ancak RustWard engel kuralları hâlâ Windows'ta duruyor; geri alındı olarak bildirilmiyor.",
+            )
+        }
+        "the device was not restarted: no Windows backend is available in this build or mode" => {
+            Some(
+                "Cihaz yeniden başlatılmadı: bu sürümde veya kipte kullanılabilir bir Windows arka ucu yok.",
+            )
+        }
         "another enforcement session is active" => {
             Some("Başka bir yönetici kontrollü uygulama oturumu etkin.")
         }
@@ -763,6 +800,28 @@ pub fn error(e: &IpcError, names: Names<'_>) -> Option<String> {
             nth(&q, 0),
             names(nth(&q, 1))
         ));
+    }
+    if let Some(rest) = m.strip_prefix("GPO capability check failed: ") {
+        if rest.starts_with("Automatic application is off") {
+            return Some(
+                "Otomatik uygulama kapalı: bir yönetici Ayarlar'dan açana kadar RustWard Windows politikasını veya aygıtları değiştirmez.".into(),
+            );
+        }
+        return Some(technical(
+            "Windows Grup İlkesi yazma yeteneği kullanılamıyor; Windows değiştirilmedi.",
+            rest,
+        ));
+    }
+    if m.starts_with("Windows was not changed: ") {
+        return Some(
+            "Windows değiştirilmedi: bu sürümde veya kipte kullanılabilir bir Windows politika arka ucu yok.".into(),
+        );
+    }
+    if let Some(rest) = m.strip_prefix("GPO rollback failed: ") {
+        return Some(technical("Windows Grup İlkesi geri alınamadı.", rest));
+    }
+    if let Some(rest) = m.strip_prefix("GPO write failed: ") {
+        return Some(technical("Windows Grup İlkesi yazılamadı.", rest));
     }
     if let Some(rest) = m.strip_prefix("validation failed: ") {
         let parts: Vec<String> = rest

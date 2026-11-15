@@ -63,6 +63,10 @@ struct MockGpo {
     apply_calls: Arc<Mutex<usize>>,
     rollback_calls: Arc<Mutex<usize>>,
     restarted_instances: Arc<Mutex<Vec<String>>>,
+    /// The rollback call fails.
+    fail_restore: Arc<Mutex<bool>>,
+    /// Writes report success but do not reach Windows.
+    drop_writes: Arc<Mutex<bool>>,
 }
 
 impl MockGpo {
@@ -72,6 +76,8 @@ impl MockGpo {
             apply_calls: Arc::new(Mutex::new(0)),
             rollback_calls: Arc::new(Mutex::new(0)),
             restarted_instances: Arc::new(Mutex::new(Vec::new())),
+            fail_restore: Arc::new(Mutex::new(false)),
+            drop_writes: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -134,6 +140,9 @@ impl GpoBackend for MockGpo {
         retroactive: bool,
     ) -> Result<(), String> {
         *self.apply_calls.lock().unwrap() += 1;
+        if *self.drop_writes.lock().unwrap() {
+            return Ok(());
+        }
         let combined_deny = merge_entries(deny_ids, third_party_denies);
         let combined_allow = merge_entries(allow_ids, third_party_allows);
         Self::write_entries(&self.pol, &combined_deny, &combined_allow, retroactive);
@@ -146,6 +155,12 @@ impl GpoBackend for MockGpo {
         third_party_allows: &[String],
     ) -> Result<(), String> {
         *self.rollback_calls.lock().unwrap() += 1;
+        if *self.fail_restore.lock().unwrap() {
+            return Err("access denied (test)".into());
+        }
+        if *self.drop_writes.lock().unwrap() {
+            return Ok(());
+        }
         Self::write_entries(&self.pol, third_party_denies, third_party_allows, true);
         Ok(())
     }
@@ -1238,6 +1253,14 @@ fn v111_enabling_is_an_audited_administrator_action_and_then_apply_works() {
         )
         .unwrap();
     assert_eq!(events_of(&h, &token, "automatic_application_disabled"), 1);
+    assert_translated(
+        &h,
+        &token,
+        &[
+            "automatic_application_enabled",
+            "automatic_application_disabled",
+        ],
+    );
     assert!(
         h.service
             .handle_with_token(
@@ -1366,6 +1389,10 @@ fn v111_entries_an_administrator_created_by_hand_are_never_removed() {
         panic!();
     };
     assert!(!applied.compiled.deny_hardware_ids.is_empty());
+    // Rules somebody else created are not drift: the plan is in sync with
+    // them present.
+    assert!(applied.diff.is_synchronized, "{:?}", applied.diff);
+    assert!(applied.is_applied);
     h.service
         .handle_with_token(
             &Request::RollbackCompoundPolicy,
@@ -1607,4 +1634,205 @@ fn v111_a_policy_changed_by_hand_is_recorded_as_outside_the_workflow() {
         &("policy_draft".to_string(), "applied".to_string(), false),
         "{t:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// V1.1.1 — nothing is reported as done unless Windows shows it
+// ---------------------------------------------------------------------------
+
+/// Every audit record of the given kinds has a Turkish rendering.
+fn assert_translated(h: &Harness, token: &str, kinds: &[&str]) {
+    for kind in kinds {
+        let ResponseBody::Events(events) = h
+            .service
+            .handle_with_token(
+                &Request::ListEvents {
+                    query: EventQuery {
+                        kind: Some((*kind).into()),
+                        ..EventQuery::default()
+                    },
+                },
+                &identity(true),
+                Some(token),
+            )
+            .unwrap()
+        else {
+            panic!();
+        };
+        assert!(!events.is_empty(), "no {kind} event");
+        for e in events {
+            assert!(
+                !e.message_tr.is_empty() && !e.message_tr.starts_with("[çevrilmedi]"),
+                "{kind}: {}",
+                e.message_tr
+            );
+        }
+    }
+}
+
+fn default_version(h: &Harness, token: &str) -> u64 {
+    let ResponseBody::Manufacturers(m) = h
+        .service
+        .handle_with_token(&Request::ListManufacturers, &identity(true), Some(token))
+        .unwrap()
+    else {
+        panic!();
+    };
+    m.policy_version
+}
+
+#[test]
+fn v111_a_write_that_does_not_show_up_in_windows_is_not_recorded_as_applied() {
+    let h = harness("v111-apply-unverified", true);
+    let (token, _) = setup_admin_session(&h.service);
+    refresh(&h, &token);
+    *h.gpo.drop_writes.lock().unwrap() = true;
+
+    let e = apply(&h, &token, default_version(&h, &token)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Internal, "{e:?}");
+    assert!(
+        e.message.contains("not reported as applied"),
+        "{}",
+        e.message
+    );
+    assert_eq!(*h.gpo.apply_calls.lock().unwrap(), 1);
+    assert_eq!(events_of(&h, &token, "compound_enforcement_applied"), 0);
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_apply_unverified"),
+        1
+    );
+    // The lifecycle does not move into Windows either.
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "policy_draft", "{l:?}");
+    assert!(!l.verified_enforcement);
+    assert_translated(&h, &token, &["compound_enforcement_apply_unverified"]);
+}
+
+#[test]
+fn v111_a_failed_rollback_is_audited_and_stays_pending() {
+    let h = harness("v111-rollback-failed", true);
+    let (token, _) = setup_admin_session(&h.service);
+    refresh(&h, &token);
+    apply(&h, &token, default_version(&h, &token)).unwrap();
+
+    *h.gpo.fail_restore.lock().unwrap() = true;
+    let e = h
+        .service
+        .handle_with_token(
+            &Request::RollbackCompoundPolicy,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Internal, "{e:?}");
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_rollback_failed"),
+        1
+    );
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_rollback_verified"),
+        0
+    );
+    // The policy is still in Windows; the state says the rollback is not done.
+    refresh(&h, &token);
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "rollback_pending", "{l:?}");
+
+    // A rollback that reports success but leaves the rules in place is a
+    // mismatch, not a verified rollback.
+    *h.gpo.fail_restore.lock().unwrap() = false;
+    *h.gpo.drop_writes.lock().unwrap() = true;
+    let e = h
+        .service
+        .handle_with_token(
+            &Request::RollbackCompoundPolicy,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap_err();
+    assert!(
+        e.message.contains("not reported as rolled back"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_rollback_mismatch"),
+        1
+    );
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_rollback_verified"),
+        0
+    );
+
+    // Once the rollback really happens it is verified and recorded.
+    *h.gpo.drop_writes.lock().unwrap() = false;
+    h.service
+        .handle_with_token(
+            &Request::RollbackCompoundPolicy,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap();
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_rollback_verified"),
+        1
+    );
+    assert_eq!(lifecycle(&h, &token).state, "rolled_back");
+    assert_translated(
+        &h,
+        &token,
+        &[
+            "compound_enforcement_rollback_failed",
+            "compound_enforcement_rollback_mismatch",
+            "compound_enforcement_rollback_verified",
+            "enforcement_state_changed",
+        ],
+    );
+}
+
+#[test]
+fn v111_without_administrator_privileges_nothing_is_applied_and_the_refusal_is_audited() {
+    let h = harness("v111-no-admin", true);
+    let (token, _) = setup_admin_session(&h.service);
+    let version = default_version(&h, &token);
+
+    for request in [
+        Request::ApplyCompoundPolicy {
+            retroactive: true,
+            expected_policy_version: version,
+        },
+        Request::RollbackCompoundPolicy,
+        Request::UpdateSettings {
+            settings: SettingsView {
+                automatic_application_enabled: true,
+                ..SettingsView::default()
+            },
+        },
+    ] {
+        // A standard Windows user, even with a valid RustWard administrator
+        // session token, through the real request pipeline.
+        let e = rustward_ipc::rpc::process(
+            &rustward_ipc::RequestEnvelope {
+                version: rustward_ipc::PROTOCOL_VERSION,
+                request_id: 1,
+                request: request.clone(),
+                auth_token: Some(token.clone()),
+            },
+            &identity(false),
+            &h.service,
+        )
+        .result
+        .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unauthorized, "{request:?}: {e:?}");
+    }
+    assert_eq!(*h.gpo.apply_calls.lock().unwrap(), 0);
+    assert_eq!(*h.gpo.rollback_calls.lock().unwrap(), 0);
+    assert!(h.pol.0.lock().unwrap().values.is_empty());
+    assert_eq!(
+        events_of(&h, &token, "compound_enforcement_mutation_started"),
+        0
+    );
+    assert_eq!(events_of(&h, &token, "automatic_application_enabled"), 0);
+    // Every refusal is in the audit trail.
+    assert!(events_of(&h, &token, "authorization_failed") >= 3);
 }

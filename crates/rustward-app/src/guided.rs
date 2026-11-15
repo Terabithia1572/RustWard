@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustward_enforcement::checklist::{device_deny_checklist, planned_deny_policy};
 use rustward_enforcement::compound_policy::{
-    CompoundPolicyPlanView, ObservedWindowsPolicy, compile_compound_policy,
-    extract_observed_policy, is_generic_storage_id, validate_hardware_id,
+    CompoundPolicyPlanView, ObservedWindowsPolicy, extract_observed_policy, is_generic_storage_id,
+    validate_hardware_id,
 };
 use rustward_enforcement::device_install::RESTRICTIONS_KEY;
 use rustward_enforcement::observer::EvidenceLevel;
@@ -449,6 +449,32 @@ fn normalized_uppercase_set(a: &[String], b: &[String]) -> Vec<String> {
 impl AppService {
     pub(crate) fn is_live_windows(&self) -> bool {
         self.policy_source.name() == "windows_registry_read_only"
+    }
+
+    /// The manufacturer plan compared with Windows, using what RustWard
+    /// itself applied (the approved record) to tell its own stale rules from
+    /// rules somebody else created.
+    pub(crate) fn compound_plan(
+        store: &rustward_storage::Store,
+        v: &super::Validated,
+        devices: &[rustward_core::device::DeviceRecord],
+        snapshot: Option<&PolicySnapshot>,
+        retroactive: bool,
+    ) -> CompoundPolicyPlanView {
+        let owned: Vec<String> = store
+            .approved_policy()
+            .ok()
+            .flatten()
+            .map(|a| a.deny_ids)
+            .unwrap_or_default();
+        rustward_enforcement::compound_policy::compile_compound_policy_owned(
+            &v.policy,
+            &v.catalog,
+            devices,
+            snapshot,
+            retroactive,
+            Some(&owned),
+        )
     }
 
     /// Name of the policy source (`windows_registry_read_only`, `fixture`,
@@ -1103,9 +1129,9 @@ impl AppService {
                         let g = self.lock()?;
                         let v = Self::validated(&g.store)?;
                         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-                        let p = compile_compound_policy(
-                            &v.policy,
-                            &v.catalog,
+                        let p = Self::compound_plan(
+                            &g.store,
+                            &v,
                             &snap.devices,
                             snapshot_ref,
                             retroactive,
@@ -1340,13 +1366,7 @@ impl AppService {
                         let g = self.lock()?;
                         let v = Self::validated(&g.store)?;
                         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-                        compile_compound_policy(
-                            &v.policy,
-                            &v.catalog,
-                            &snap.devices,
-                            snapshot_ref,
-                            true,
-                        )
+                        Self::compound_plan(&g.store, &v, &snap.devices, snapshot_ref, true)
                     };
 
                     if plan.compiled.deny_hardware_ids.is_empty() {
@@ -1496,39 +1516,7 @@ impl AppService {
         let g = self.lock()?;
         let v = Self::validated(&g.store)?;
         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-        let mut plan =
-            compile_compound_policy(&v.policy, &v.catalog, &snap.devices, snapshot_ref, true);
-        if let Ok(Some(prev)) = g.store.approved_policy() {
-            for active in &plan.observed.active_denies {
-                let in_prev = prev.deny_ids.iter().any(|d| d.eq_ignore_ascii_case(active));
-                let in_desired = plan
-                    .compiled
-                    .deny_hardware_ids
-                    .iter()
-                    .any(|d| d.eq_ignore_ascii_case(active));
-                if in_prev
-                    && !in_desired
-                    && !plan
-                        .diff
-                        .removed_denies
-                        .iter()
-                        .any(|r| r.eq_ignore_ascii_case(active))
-                {
-                    plan.diff.removed_denies.push(active.clone());
-                }
-            }
-            let has_conflict = plan.manufacturers.iter().any(|m| {
-                m.windows_policy
-                    == rustward_enforcement::compound_policy::WindowsPolicyStatus::Conflict
-            });
-            plan.diff.is_synchronized = plan.diff.added_denies.is_empty()
-                && plan.diff.removed_denies.is_empty()
-                && !has_conflict;
-            plan.is_applied = plan.diff.is_synchronized
-                && plan.observed.raw_gpo_present
-                && !plan.compiled.deny_hardware_ids.is_empty()
-                && !has_conflict;
-        }
+        let plan = Self::compound_plan(&g.store, &v, &snap.devices, snapshot_ref, true);
         Ok(plan)
     }
 
@@ -1604,6 +1592,16 @@ impl AppService {
             previous_approved.as_ref(),
             &v,
         );
+
+        // Without a backend nothing can be changed, and nothing may be
+        // recorded as changed.
+        if self.effective_gpo_backend().is_none() {
+            let b = blocker();
+            return Err(IpcError::new(
+                ErrorCode::Unavailable,
+                format!("Windows was not changed: {}", b.en),
+            ));
+        }
 
         if let Some(backend) = self.effective_gpo_backend() {
             if let Err(cap_err) = self.check_desktop_capability() {
@@ -1720,30 +1718,66 @@ impl AppService {
         let _ = self.refresh_inventory();
         let updated_plan = self.get_compound_policy_plan()?;
 
+        // The write returned without an error; that is not evidence. Only a
+        // read-back that equals the plan is recorded as applied.
+        let read_back_ok = updated_plan.diff.is_synchronized
+            && (updated_plan.compiled.deny_hardware_ids.is_empty()
+                || updated_plan.observed.raw_gpo_present);
         {
             let mut g = self.lock()?;
-            self.session_event(
-                &mut g,
-                Severity::Info,
-                "compound_enforcement_applied",
-                format!(
-                    "compound Windows Group Policy applied: {} active denies, sync={}",
-                    updated_plan.observed.active_denies.len(),
-                    updated_plan.diff.is_synchronized
-                ),
-                serde_json::json!({
-                    "computer_name": computer_name,
-                    "policy_revision": updated_plan.compiled.revision_id,
-                    "revision_id": updated_plan.compiled.revision_id,
-                    "active_denies": updated_plan.observed.active_denies,
-                    "third_party_denies": third_party_denies,
-                    "is_applied": updated_plan.is_applied,
-                    "actor": identity.actor(),
-                    "actor_username": actor_name,
-                    "windows_user": windows_user,
-                    "enforcement_outcome": "gpo_applied",
-                }),
-            )?;
+            if read_back_ok {
+                self.session_event(
+                    &mut g,
+                    Severity::Info,
+                    "compound_enforcement_applied",
+                    format!(
+                        "compound Windows Group Policy applied: {} active denies, sync={}",
+                        updated_plan.observed.active_denies.len(),
+                        updated_plan.diff.is_synchronized
+                    ),
+                    serde_json::json!({
+                        "computer_name": computer_name,
+                        "policy_revision": updated_plan.compiled.revision_id,
+                        "revision_id": updated_plan.compiled.revision_id,
+                        "active_denies": updated_plan.observed.active_denies,
+                        "third_party_denies": third_party_denies,
+                        "is_applied": updated_plan.is_applied,
+                        "actor": identity.actor(),
+                        "actor_username": actor_name,
+                        "windows_user": windows_user,
+                        "enforcement_outcome": "gpo_applied",
+                    }),
+                )?;
+            } else {
+                self.session_event(
+                    &mut g,
+                    Severity::Critical,
+                    "compound_enforcement_apply_unverified",
+                    format!(
+                        "compound Windows Group Policy write was not confirmed by reading Windows back: {} rules missing, {} unexpected",
+                        updated_plan.diff.added_denies.len(),
+                        updated_plan.diff.removed_denies.len()
+                    ),
+                    serde_json::json!({
+                        "computer_name": computer_name,
+                        "policy_revision": updated_plan.compiled.revision_id,
+                        "revision_id": updated_plan.compiled.revision_id,
+                        "active_denies": updated_plan.observed.active_denies,
+                        "missing_denies": updated_plan.diff.added_denies,
+                        "unexpected_denies": updated_plan.diff.removed_denies,
+                        "actor": identity.actor(),
+                        "actor_username": actor_name,
+                        "windows_user": windows_user,
+                        "enforcement_outcome": "gpo_apply_unverified",
+                    }),
+                )?;
+            }
+        }
+        if !read_back_ok {
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                "the policy was written, but reading Windows back does not show the expected policy; it is not reported as applied",
+            ));
         }
 
         Ok(updated_plan)
@@ -1788,13 +1822,17 @@ impl AppService {
             }
         };
 
-        if let Some(backend) = self.effective_gpo_backend() {
-            backend
-                .restart_device_instance(&instance_id)
-                .map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
-            backend.trigger_rescan();
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
+        let Some(backend) = self.effective_gpo_backend() else {
+            return Err(IpcError::new(
+                ErrorCode::Unavailable,
+                "the device was not restarted: no Windows backend is available in this build or mode",
+            ));
+        };
+        backend
+            .restart_device_instance(&instance_id)
+            .map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
+        backend.trigger_rescan();
+        std::thread::sleep(std::time::Duration::from_millis(500));
 
         let _ = self.refresh_inventory();
         Ok(ResponseBody::Done {
@@ -1840,6 +1878,16 @@ impl AppService {
             &v,
         );
 
+        // Without a backend nothing can be changed, and nothing may be
+        // recorded as changed.
+        if self.effective_gpo_backend().is_none() {
+            let b = blocker();
+            return Err(IpcError::new(
+                ErrorCode::Unavailable,
+                format!("Windows was not changed: {}", b.en),
+            ));
+        }
+
         if let Some(backend) = self.effective_gpo_backend() {
             if let Err(cap_err) = self.check_desktop_capability() {
                 return Err(IpcError::new(
@@ -1865,11 +1913,28 @@ impl AppService {
                 )?;
             }
 
-            backend
-                .restore_compound_policy(&third_party_denies, &third_party_allows)
-                .map_err(|e| {
-                    IpcError::new(ErrorCode::Internal, format!("GPO rollback failed: {e}"))
-                })?;
+            if let Err(e) =
+                backend.restore_compound_policy(&third_party_denies, &third_party_allows)
+            {
+                let mut g = self.lock()?;
+                self.session_event(
+                    &mut g,
+                    Severity::Critical,
+                    "compound_enforcement_rollback_failed",
+                    format!("compound Windows Group Policy rollback failed: {e}"),
+                    serde_json::json!({
+                        "computer_name": computer_name,
+                        "actor": identity.actor(),
+                        "actor_username": actor_name,
+                        "windows_user": windows_user,
+                        "enforcement_outcome": "gpo_rollback_failed",
+                    }),
+                )?;
+                return Err(IpcError::new(
+                    ErrorCode::Internal,
+                    format!("GPO rollback failed: {e}"),
+                ));
+            }
 
             backend.trigger_refresh();
             backend.trigger_rescan();
@@ -1882,6 +1947,44 @@ impl AppService {
 
         let _ = self.refresh_inventory();
         let updated_plan = self.get_compound_policy_plan()?;
+
+        // Verified means read back: every deny rule still in Windows must be
+        // one RustWard was told to preserve.
+        let leftover: Vec<String> = updated_plan
+            .observed
+            .active_denies
+            .iter()
+            .filter(|id| {
+                !third_party_denies
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(id.trim()))
+            })
+            .cloned()
+            .collect();
+        if !leftover.is_empty() {
+            let mut g = self.lock()?;
+            self.session_event(
+                &mut g,
+                Severity::Critical,
+                "compound_enforcement_rollback_mismatch",
+                format!(
+                    "compound Windows Group Policy rollback not confirmed: {} RustWard deny rules are still in Windows",
+                    leftover.len()
+                ),
+                serde_json::json!({
+                    "computer_name": computer_name,
+                    "leftover_denies": leftover,
+                    "actor": identity.actor(),
+                    "actor_username": actor_name,
+                    "windows_user": windows_user,
+                    "enforcement_outcome": "gpo_rollback_mismatch",
+                }),
+            )?;
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                "the rollback was written, but RustWard deny rules are still present in Windows; it is not reported as rolled back",
+            ));
+        }
 
         {
             let mut g = self.lock()?;
@@ -2669,13 +2772,7 @@ impl AppService {
         // Check if compound policy is currently applied and active in Windows
         let compound_verified = {
             let snap_devices = snap.devices.clone();
-            let plan = rustward_enforcement::compound_policy::compile_compound_policy(
-                &v.policy,
-                &v.catalog,
-                &snap_devices,
-                Some(&cap.values),
-                true,
-            );
+            let plan = Self::compound_plan(&g.store, &v, &snap_devices, Some(&cap.values), true);
             plan.is_applied && !plan.compiled.deny_hardware_ids.is_empty()
         };
 

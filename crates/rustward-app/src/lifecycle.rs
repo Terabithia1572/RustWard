@@ -319,9 +319,9 @@ impl AppService {
         let validated = Self::validated(&g.store).ok();
         let plan = validated.as_ref().map(|v| {
             let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-            rustward_enforcement::compound_policy::compile_compound_policy(
-                &v.policy,
-                &v.catalog,
+            Self::compound_plan(
+                &g.store,
+                v,
                 &snap.devices,
                 captured.as_ref().ok().map(|c| &c.values),
                 true,

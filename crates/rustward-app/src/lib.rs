@@ -1995,13 +1995,7 @@ impl AppService {
         let compound_plan = validated.as_ref().map(|v| {
             let snap = g.last.clone().unwrap_or_else(empty_snapshot);
             let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
-            rustward_enforcement::compound_policy::compile_compound_policy(
-                &v.policy,
-                &v.catalog,
-                &snap.devices,
-                snapshot_ref,
-                true,
-            )
+            Self::compound_plan(&g.store, v, &snap.devices, snapshot_ref, true)
         });
         let windows_protection = self.windows_protection(g, captured.clone())?;
         let mut prot = v11::compute_dashboard_protection(

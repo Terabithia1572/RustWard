@@ -650,6 +650,10 @@ fn resolve_brand_hardware_ids(
 }
 
 /// Compiles all active manufacturer rules into a unified, conflict-free Windows Group Policy plan.
+///
+/// Without ownership information every storage-looking deny rule found in
+/// Windows is assumed to be RustWard's. Callers that know which rules
+/// RustWard applied must use [`compile_compound_policy_owned`].
 #[must_use]
 pub fn compile_compound_policy(
     policy: &ValidatedPolicy,
@@ -657,6 +661,26 @@ pub fn compile_compound_policy(
     inventory: &[DeviceRecord],
     snapshot: Option<&PolicySnapshot>,
     retroactive: bool,
+) -> CompoundPolicyPlanView {
+    compile_compound_policy_owned(policy, catalog, inventory, snapshot, retroactive, None)
+}
+
+/// As [`compile_compound_policy`], with the deny rules RustWard itself
+/// applied earlier (`owned_denies`).
+///
+/// A deny rule that is in Windows but not in the plan counts as a stale
+/// RustWard rule (and makes the plan unsynchronised) only when RustWard
+/// applied it. Any other rule belongs to whoever created it — an
+/// administrator in the Group Policy Editor, another product — and is
+/// neither removed nor treated as drift.
+#[must_use]
+pub fn compile_compound_policy_owned(
+    policy: &ValidatedPolicy,
+    catalog: &ValidatedCatalog,
+    inventory: &[DeviceRecord],
+    snapshot: Option<&PolicySnapshot>,
+    retroactive: bool,
+    owned_denies: Option<&[String]>,
 ) -> CompoundPolicyPlanView {
     let empty_snap = PolicySnapshot::default();
     let snap = snapshot.unwrap_or(&empty_snap);
@@ -1085,6 +1109,11 @@ pub fn compile_compound_policy(
     let is_rustward_managed_active = |id: &str| -> bool {
         if is_generic_storage_id(id) {
             return true;
+        }
+        if let Some(owned) = owned_denies {
+            return owned
+                .iter()
+                .any(|o| o.trim().eq_ignore_ascii_case(id.trim()));
         }
         let upper = id.trim().to_ascii_uppercase();
         if upper.starts_with("USBSTOR\\") || upper.starts_with("SCSI\\DISK") {
@@ -2095,5 +2124,124 @@ mod internal_disk_guard_tests {
                 .iter()
                 .any(|s| s.contains("dahili disk denetimi yapılamadı"))
         );
+    }
+}
+
+#[cfg(test)]
+mod ownership_and_identity_tests {
+    use super::*;
+    use crate::policy_state::{RegData, ValueRef};
+    use rustward_core::catalog::ManufacturerCatalog;
+    use rustward_core::policy::{BrandRule, PolicyMode, WorkstationPolicy};
+
+    const RESTR: &str = "SOFTWARE\\POLICIES\\MICROSOFT\\WINDOWS\\DEVICEINSTALL\\RESTRICTIONS";
+
+    fn catalog() -> ValidatedCatalog {
+        let raw: ManufacturerCatalog =
+            serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json"))
+                .unwrap();
+        ValidatedCatalog::validate(raw).unwrap()
+    }
+
+    /// The target policy of the product: SanDisk and TÜBİTAK allowed,
+    /// Kingston and Seagate denied.
+    fn target_policy(catalog: &ValidatedCatalog) -> ValidatedPolicy {
+        let rule = |id: &str| BrandRule {
+            brand_id: id.into(),
+            enabled: true,
+            note: None,
+        };
+        ValidatedPolicy::validate(
+            WorkstationPolicy {
+                schema_version: 1,
+                workstation_id: "PC-01".into(),
+                policy_version: 1,
+                mode: PolicyMode::DryRun,
+                catalog_version: catalog.catalog().catalog_version.clone(),
+                allowed_brands: vec![rule("sandisk"), rule("tubitak")],
+                denied_brands: vec![rule("kingston"), rule("seagate")],
+                denied_devices: vec![],
+                allowed_devices: vec![],
+            },
+            catalog,
+        )
+        .unwrap()
+    }
+
+    fn windows_with(denies: &[String]) -> PolicySnapshot {
+        let mut snap = PolicySnapshot::default();
+        snap.values
+            .insert(ValueRef::new(RESTR, "DenyDeviceIDs"), RegData::Dword(1));
+        let sub = format!("{RESTR}\\DENYDEVICEIDS");
+        for (i, id) in denies.iter().enumerate() {
+            snap.values.insert(
+                ValueRef::new(&sub, &(i + 1).to_string()),
+                RegData::Sz(id.clone()),
+            );
+        }
+        snap
+    }
+
+    /// TÜBİTAK is on the allow list, but no real identifier of a SIR II
+    /// device has been captured. The plan must therefore contain no allow
+    /// rule for it and must say that its identity is not verified: a name
+    /// alone never authorises a device.
+    #[test]
+    fn tubitak_gets_no_allow_rule_until_real_identifiers_exist() {
+        let cat = catalog();
+        let brand = cat
+            .catalog()
+            .brands
+            .iter()
+            .find(|b| b.id == "tubitak")
+            .expect("tubitak profile present");
+        assert!(
+            brand.identifiers.is_empty(),
+            "the shipped catalog must not contain invented TÜBİTAK identifiers"
+        );
+        let plan = compile_compound_policy(&target_policy(&cat), &cat, &[], None, true);
+        let view = plan
+            .manufacturers
+            .iter()
+            .find(|m| m.brand_id == "tubitak")
+            .expect("tubitak in the plan");
+        assert!(view.hardware_ids.is_empty(), "{:?}", view.hardware_ids);
+        assert_ne!(view.identity_coverage, IdentityCoverage::Verified);
+        for id in &plan.compiled.allow_hardware_ids {
+            let upper = id.to_ascii_uppercase();
+            assert!(
+                !upper.contains("TUBITAK") && !upper.contains("SIR"),
+                "invented allow rule: {id}"
+            );
+        }
+    }
+
+    /// Deny rules somebody else created are not RustWard's stale rules.
+    #[test]
+    fn rules_rustward_did_not_apply_are_not_drift() {
+        let cat = catalog();
+        let pol = target_policy(&cat);
+        let plan = compile_compound_policy(&pol, &cat, &[], None, true);
+        let mut in_windows = plan.compiled.deny_hardware_ids.clone();
+        let foreign = "USBSTOR\\DiskAcme____Recorder________1.00".to_string();
+        in_windows.push(foreign.clone());
+        let snap = windows_with(&in_windows);
+
+        // With ownership: in sync, the foreign rule is left alone.
+        let owned = plan.compiled.deny_hardware_ids.clone();
+        let with = compile_compound_policy_owned(&pol, &cat, &[], Some(&snap), true, Some(&owned));
+        assert!(with.diff.removed_denies.is_empty(), "{:?}", with.diff);
+        assert!(with.diff.is_synchronized);
+        assert!(with.is_applied);
+
+        // A rule RustWard applied earlier and no longer wants is stale.
+        let mut owned_plus = owned.clone();
+        owned_plus.push(foreign.clone());
+        let stale =
+            compile_compound_policy_owned(&pol, &cat, &[], Some(&snap), true, Some(&owned_plus));
+        assert_eq!(stale.diff.removed_denies.len(), 1, "{:?}", stale.diff);
+        assert!(stale.diff.removed_denies[0].eq_ignore_ascii_case(&foreign));
+        assert!(!stale.diff.is_synchronized);
+        assert!(!stale.is_applied);
     }
 }
