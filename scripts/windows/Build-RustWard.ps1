@@ -288,7 +288,7 @@ if ((Invoke-Logged 'npm-ci' $App 'npm ci --no-audit --no-fund') -ne 0) {
 
 $tauriConf = Get-Content -LiteralPath (Join-Path $Tauri 'tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $ProductVersion = [string]$tauriConf.version
-if (-not $ProductVersion) { $ProductVersion = '1.1.0' }
+if (-not $ProductVersion) { $ProductVersion = '1.1.1' }
 $commit = 'unknown'
 try {
     $shaOut = (& cmd.exe /d /c "git -C `"$Root`" rev-parse HEAD 2>nul") -join ''
@@ -403,11 +403,36 @@ Copy-Item -LiteralPath (Join-Path $Dist 'RustWard.exe') -Destination $versionExe
 $versionZipName = "RustWard-v$ProductVersion-Portable.zip"
 $versionZipPath = Join-Path $VersionDist $versionZipName
 if (Test-Path -LiteralPath $versionZipPath) { Remove-Item -LiteralPath $versionZipPath -Force }
+# Configuration templates and the documents an administrator needs offline
+# travel with the portable package.
+$portableConfig = Join-Path $Dist 'config'
+$portableDocs = Join-Path $Dist 'docs'
+foreach ($d in @($portableConfig, $portableDocs)) {
+    if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+}
+foreach ($f in @('manufacturer-catalog.json', 'policy.example.json')) {
+    $src = Join-Path (Join-Path $Root 'config') $f
+    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $portableConfig -Force }
+}
+$portableReadme = Join-Path $Dist 'README-PORTABLE.txt'
+Copy-Item -LiteralPath (Join-Path $Root 'packaging\README-PORTABLE.txt') -Destination $portableReadme -Force
+foreach ($f in @('README.md', 'README_TR.md')) {
+    $src = Join-Path $Root $f
+    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $portableDocs -Force }
+}
+foreach ($f in @('INSTALLATION.md', 'ADMINISTRATOR-GUIDE.md', 'DEVICE-POLICY.md', 'WINDOWS-ENFORCEMENT.md', 'ROLLBACK-GUIDE.md', 'KNOWN-LIMITATIONS.md')) {
+    $src = Join-Path (Join-Path $Root 'docs') $f
+    if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $portableDocs -Force }
+}
 $zipItems = @(
     (Join-Path $Dist 'RustWard.exe'),
     (Join-Path $Dist 'START-RUSTWARD.cmd'),
     (Join-Path $Dist 'BUILD-INFO.txt'),
-    (Join-Path $Dist 'service')
+    $portableReadme,
+    (Join-Path $Dist 'service'),
+    $portableConfig,
+    $portableDocs
 )
 Compress-Archive -Path $zipItems -DestinationPath $versionZipPath -Force
 
@@ -480,7 +505,12 @@ if (-not $SkipMsi) {
         Add-Content -Path (Join-Path $Dist 'BUILD-INFO.txt') -Value $msiNote -Encoding UTF8
     }
 }
-$checksumLines | Out-File -FilePath (Join-Path $VersionDist 'SHA256SUMS.txt') -Encoding ASCII
+# LF line endings, so that `sha256sum -c` accepts the file as well as
+# Get-FileHash users reading it by eye.
+[System.IO.File]::WriteAllText(
+    (Join-Path $VersionDist 'SHA256SUMS.txt'),
+    (($checksumLines -join "`n") + "`n"),
+    (New-Object System.Text.ASCIIEncoding))
 Copy-Item -LiteralPath (Join-Path $Dist 'BUILD-INFO.txt') -Destination (Join-Path $VersionDist 'BUILD-INFO.txt') -Force
 Write-Info $msiNote
 

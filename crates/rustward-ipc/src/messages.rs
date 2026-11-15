@@ -1732,7 +1732,7 @@ pub struct AboutInfoView {
     pub tagline_tr: String,
     /// English subtitle.
     pub tagline_en: String,
-    /// Semantic version string (`1.1.0`).
+    /// Semantic version string (`1.1.1`).
     pub version: String,
     /// Build-time Git commit SHA (short/full or `unknown`).
     pub commit_sha: String,

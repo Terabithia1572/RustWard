@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-enforcement"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-core",
  "serde",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-inventory"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-ipc"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-notifier"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-ipc",
  "serde",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-service"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "embed-resource",
  "rustward-app",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-storage"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "argon2",
  "getrandom",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-ui-bridge"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-app",
  "rustward-ipc",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-windows"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",

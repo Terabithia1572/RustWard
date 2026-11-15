@@ -49,9 +49,12 @@ async fn ipc_call<R: tauri::Runtime>(
     let is_verify_exit = matches!(request, Request::VerifyExitAuthorization { .. });
 
     // Pipe I/O and SQLite are blocking; keep them off the async runtime.
-    let result = tauri::async_runtime::spawn_blocking(move || bridge.call_with_token(request, token))
-        .await
-        .map_err(|e| IpcError::new(ErrorCode::Internal, format!("backend worker failed: {e}")))?;
+    let result =
+        tauri::async_runtime::spawn_blocking(move || bridge.call_with_token(request, token))
+            .await
+            .map_err(|e| {
+                IpcError::new(ErrorCode::Internal, format!("backend worker failed: {e}"))
+            })?;
 
     match &result {
         Ok(ResponseBody::Login(login)) => {
@@ -59,7 +62,9 @@ async fn ipc_call<R: tauri::Runtime>(
                 *guard = Some(login.session_token.clone());
             }
         }
-        Ok(ResponseBody::ExitAuthorized(exit)) if exit.authorized && !exit.exit_nonce.is_empty() => {
+        Ok(ResponseBody::ExitAuthorized(exit))
+            if exit.authorized && !exit.exit_nonce.is_empty() =>
+        {
             if let Ok(mut guard) = state.approved_exit_nonce.lock() {
                 *guard = Some(exit.exit_nonce.clone());
             }
