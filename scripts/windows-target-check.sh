@@ -63,7 +63,15 @@ if [ "${RUSTWARD_WINDOWS_CHECK_TAURI:-0}" = "1" ]; then
   (cd apps/rustward-desktop/src-tauri && cargo clippy $BS --target $TARGET --all-targets --locked -- -D warnings)
 fi
 
-echo "== import tables: no registry writes, device/driver changes or service configuration"
+echo "== import tables: no unexpected registry writes, device/driver changes or service configuration"
+# Since 1.0.0 the service contains the Group Policy writer, which also writes
+# the policy values directly (finding S-7 in docs/SECURITY-REVIEW-V1.1.md).
+# Those four functions are therefore expected in the service and nowhere
+# else. Anything beyond them, in either executable, fails this check.
+SERVICE_EXPECTED='advapi32.dll RegCreateKeyExW
+advapi32.dll RegDeleteKeyW
+advapi32.dll RegDeleteValueW
+advapi32.dll RegSetValueExW'
 fail=0
 for exe in rustward-service.exe rustward-inventory.exe; do
   imports=$(x86_64-w64-mingw32-objdump -p "$OUT/$TARGET/release/$exe" |
@@ -71,6 +79,11 @@ for exe in rustward-service.exe rustward-inventory.exe; do
   bad=$(grep -E ' (Reg(Set|Create|Delete|Save|Restore|Load|Replace|Flush|Copy|Rename)[A-Za-z]*|CM_(Disable|Uninstall|Set_|Reenumerate|Query_And_Remove|Setup)[A-Za-z_]*|SetupDi(Remove|Uninstall|SetDevice|CallClass|ChangeState|SetClassInstall|InstallDevice|RegisterDevice)[A-Za-z]*|DeviceIoControl|CreateService[AW]|ChangeServiceConfig[A-Za-z0-9]*|DeleteService|ControlService[A-Za-z]*|OpenSCManager[AW]|DefineDosDevice[AW]|SetVolumeMountPoint[AW]|DeleteVolumeMountPoint[AW])$' <<<"$imports" || true)
   reg=$(grep -E ' Reg[A-Z]' <<<"$imports" | awk '{print $2}' | tr '\n' ' ')
   echo "$exe: $(wc -l <<<"$imports") imports; registry functions: ${reg:-none}"
+  if [ "$exe" = rustward-service.exe ] && [ -n "$bad" ]; then
+    known=$(grep -Fx -f <(echo "$SERVICE_EXPECTED") <<<"$bad" || true)
+    bad=$(grep -Fxv -f <(echo "$SERVICE_EXPECTED") <<<"$bad" || true)
+    [ -n "$known" ] && echo "$exe: policy-writer registry functions present (expected, gated at run time): $(awk '{print $2}' <<<"$known" | tr '\n' ' ')"
+  fi
   if [ -n "$bad" ]; then echo "FORBIDDEN IMPORTS in $exe:"; echo "$bad"; fail=1; fi
 done
 [ $fail -eq 0 ] && echo "import check OK"

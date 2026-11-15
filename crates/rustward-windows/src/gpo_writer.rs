@@ -635,12 +635,12 @@ impl GpoPolicyWriter {
 
         #[cfg(windows)]
         {
-            let res = std::process::Command::new("pnputil.exe")
+            let res = std::process::Command::new(pnputil_path())
                 .arg("/restart-device")
                 .arg(trimmed)
                 .output();
 
-            let _ = std::process::Command::new("pnputil.exe")
+            let _ = std::process::Command::new(pnputil_path())
                 .arg("/scan-devices")
                 .arg("/instanceid")
                 .arg(trimmed)
@@ -946,12 +946,21 @@ impl GpoPolicyWriter {
     pub fn trigger_device_rescan() {
         #[cfg(windows)]
         {
-            // Execute pnputil /scan-devices via system path
-            let _ = std::process::Command::new("pnputil.exe")
+            let _ = std::process::Command::new(pnputil_path())
                 .arg("/scan-devices")
                 .output();
         }
     }
+}
+
+/// Absolute path of `pnputil.exe`. A LocalSystem service must not resolve a
+/// bare executable name through the search path.
+#[cfg(windows)]
+fn pnputil_path() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    std::path::Path::new(&root)
+        .join("System32")
+        .join("pnputil.exe")
 }
 
 #[cfg(test)]
