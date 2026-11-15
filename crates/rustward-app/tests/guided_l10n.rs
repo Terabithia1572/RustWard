@@ -543,3 +543,103 @@ fn every_registered_event_kind_renders_in_turkish() {
         assert!(!t.starts_with(UNTRANSLATED), "{kind}: {t}");
     }
 }
+
+fn lifecycle_state(r: &Rig) -> String {
+    match r.ok(Request::GetDashboard) {
+        ResponseBody::Dashboard(d) => {
+            assert_eq!(d.protection_verified, d.lifecycle.verified_enforcement);
+            d.lifecycle.state
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The administrator-guided workflow, step by step: nothing is "applied"
+/// because a session was prepared, nothing is "verified" because the policy
+/// was typed in, and a rollback is pending until Windows is read back.
+#[test]
+fn guided_workflow_walks_the_lifecycle_on_evidence_only() {
+    let r = rig();
+    r.ok(Request::RefreshInventory);
+    let key = r.kingston_key();
+    assert_eq!(lifecycle_state(&r), "policy_draft");
+
+    // Prepared: RustWard cannot apply anything itself in this configuration,
+    // so the state says the administrator has to act.
+    let v = r
+        .session(
+            Request::PrepareEnforcementSession {
+                device_key: key,
+                retroactive: true,
+            },
+            true,
+        )
+        .unwrap();
+    let id = v.session.unwrap().session_id;
+    assert_eq!(lifecycle_state(&r), "awaiting_administrator");
+
+    // The administrator applies the checklist by hand and Windows refuses
+    // the stick. RustWard has not verified the change yet.
+    r.set_policy(applied());
+    r.kingston(Some(1));
+    assert_eq!(lifecycle_state(&r), "verification_pending");
+
+    // RustWard reads Windows back and confirms policy and device state.
+    r.session(
+        Request::VerifyEnforcementApplied {
+            session_id: id.clone(),
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(lifecycle_state(&r), "verified_enforced");
+
+    // An unrelated rule appears: the policy is no longer the verified one.
+    r.set_policy(applied().with(RESTRICTIONS_KEY, "DenyUnspecified", RegData::Dword(1)));
+    r.ok(Request::RefreshInventory);
+    assert_eq!(lifecycle_state(&r), "verification_failed");
+    r.set_policy(applied());
+    r.ok(Request::RefreshInventory);
+    assert_eq!(lifecycle_state(&r), "verified_enforced");
+
+    // The administrator removes the policy by hand: pending until verified.
+    r.set_policy(PolicySnapshot::default());
+    r.kingston(None);
+    assert_eq!(lifecycle_state(&r), "rollback_pending");
+    r.session(Request::VerifyEnforcementRollback { session_id: id }, true)
+        .unwrap();
+    assert_eq!(lifecycle_state(&r), "rolled_back");
+
+    // Each state was recorded once, in order.
+    let ResponseBody::Events(mut ev) = r.ok(Request::ListEvents {
+        query: EventQuery {
+            kind: Some("enforcement_state_changed".into()),
+            ..EventQuery::default()
+        },
+    }) else {
+        panic!()
+    };
+    ev.sort_by_key(|e| e.id);
+    let to: Vec<&str> = ev
+        .iter()
+        .map(|e| e.details["to"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        to,
+        [
+            "policy_draft",
+            "awaiting_administrator",
+            "verification_pending",
+            "verified_enforced",
+            "verification_failed",
+            "verified_enforced",
+            "rollback_pending",
+            "rolled_back"
+        ]
+    );
+    for e in &ev {
+        assert!(!e.message_tr.starts_with(UNTRANSLATED), "{}", e.message_tr);
+        assert!(!e.simulated);
+        assert_eq!(e.details["workflow_transition"], true, "{:?}", e.details);
+    }
+}

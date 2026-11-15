@@ -451,6 +451,45 @@ impl AppService {
         self.policy_source.name() == "windows_registry_read_only"
     }
 
+    /// Name of the policy source (`windows_registry_read_only`, `fixture`,
+    /// `unavailable`, or a test double).
+    pub(crate) fn policy_source_name(&self) -> &'static str {
+        self.policy_source.name()
+    }
+
+    /// Where the open administrator session stands relative to Windows.
+    /// Read-only; compares the captured policy with the session's saved
+    /// previous policy and its expected policy.
+    pub(crate) fn guided_session_fact(
+        &self,
+        g: &Inner,
+        captured: &Result<rustward_enforcement::policy_inspect::CapturedPolicy, String>,
+    ) -> Result<rustward_enforcement::lifecycle::SessionFact, IpcError> {
+        use rustward_enforcement::lifecycle::SessionFact as F;
+        let Some(a) = Self::active_session(g)? else {
+            return Ok(F::None);
+        };
+        let Ok(live) = Self::normalized_from(captured) else {
+            return Ok(F::None);
+        };
+        let d = &a.prepared.details;
+        let baseline = map_of(&d["baseline"]);
+        let expected = map_of(&d["expected"]);
+        Ok(if a.last_rollback_bad.is_some() && live != baseline {
+            F::RollbackMismatch
+        } else if live == expected {
+            F::MatchesExpected
+        } else if live == baseline {
+            if a.last_apply.is_some() {
+                F::BackAtBaselineUnverified
+            } else {
+                F::PreparedUnchanged
+            }
+        } else {
+            F::MatchesNeither
+        })
+    }
+
     /// Whether an administrator has turned automatic application on.
     pub(crate) fn automatic_application_on(&self) -> bool {
         self.automatic_application

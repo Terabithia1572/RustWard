@@ -1407,3 +1407,204 @@ fn v111_entries_an_administrator_created_by_hand_are_never_removed() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// V1.1.1 — explicit enforcement lifecycle
+// ---------------------------------------------------------------------------
+
+fn lifecycle(h: &Harness, token: &str) -> rustward_ipc::messages::LifecycleView {
+    match h
+        .service
+        .handle_with_token(&Request::GetDashboard, &identity(true), Some(token))
+        .unwrap()
+    {
+        ResponseBody::Dashboard(d) => {
+            // The dashboard may never claim more than the lifecycle does.
+            assert_eq!(d.protection_verified, d.lifecycle.verified_enforcement);
+            if d.protection_category == "protection_active" {
+                assert_eq!(d.lifecycle.state, "verified_enforced");
+            }
+            d.lifecycle
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refresh(h: &Harness, token: &str) {
+    h.service
+        .handle_with_token(&Request::RefreshInventory, &identity(true), Some(token))
+        .unwrap();
+}
+
+/// `(from, to, workflow_transition)` of every recorded change, oldest first.
+fn transitions(h: &Harness, token: &str) -> Vec<(String, String, bool)> {
+    let ResponseBody::Events(mut events) = h
+        .service
+        .handle_with_token(
+            &Request::ListEvents {
+                query: EventQuery {
+                    kind: Some("enforcement_state_changed".into()),
+                    ..EventQuery::default()
+                },
+            },
+            &identity(true),
+            Some(token),
+        )
+        .unwrap()
+    else {
+        panic!();
+    };
+    events.sort_by_key(|e| e.id);
+    events
+        .iter()
+        .map(|e| {
+            (
+                e.details["from"].as_str().unwrap().to_string(),
+                e.details["to"].as_str().unwrap().to_string(),
+                e.details["workflow_transition"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn set_kingston_problem(h: &Harness, code: Option<u32>) {
+    let mut s = h.inv.0.lock().unwrap();
+    for d in &mut s.devices {
+        if d.instance_id.to_ascii_uppercase().contains("KINGSTON")
+            || d.instance_id.to_ascii_uppercase().contains("VID_0951")
+        {
+            d.problem_code = code;
+        }
+    }
+}
+
+#[test]
+fn v111_lifecycle_never_reports_enforcement_without_a_current_windows_denial() {
+    let h = harness("v111-lifecycle", true);
+    let (token, _) = setup_admin_session(&h.service);
+
+    // Nothing is in Windows. The default rules deny Kingston, so there is a
+    // draft, but no protection of any kind.
+    refresh(&h, &token);
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "policy_draft", "{l:?}");
+    assert!(!l.verified_enforcement);
+    assert_eq!(l.evidence, "windows");
+
+    // Applied and read back. The Kingston stick was installed before the
+    // policy and still works: that contradicts the policy, so the state is a
+    // failed verification — not "protection active".
+    let ResponseBody::Manufacturers(m) = h
+        .service
+        .handle_with_token(&Request::ListManufacturers, &identity(true), Some(&token))
+        .unwrap()
+    else {
+        panic!();
+    };
+    apply(&h, &token, m.policy_version).unwrap();
+    refresh(&h, &token);
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "verification_failed", "{l:?}");
+    assert!(!l.verified_enforcement);
+
+    // Windows now refuses the stick (Code 28) while the policy still reads
+    // back as expected: only now is enforcement verified.
+    set_kingston_problem(&h, Some(28));
+    refresh(&h, &token);
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "verified_enforced", "{l:?}");
+    assert!(l.verified_enforcement);
+    assert!(l.denied_now >= 1);
+    assert!(l.since_ms.is_some());
+
+    // The stick is unplugged: the earlier denial is history, not a current
+    // denial.
+    {
+        let mut s = h.inv.0.lock().unwrap();
+        s.devices.retain(|d| {
+            !d.instance_id.to_ascii_uppercase().contains("KINGSTON")
+                && !d.instance_id.to_ascii_uppercase().contains("VID_0951")
+        });
+    }
+    refresh(&h, &token);
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "verification_pending", "{l:?}");
+    assert!(!l.verified_enforcement);
+
+    // Rolled back and read back.
+    h.service
+        .handle_with_token(
+            &Request::RollbackCompoundPolicy,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap();
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "rolled_back", "{l:?}");
+    assert!(!l.verified_enforcement);
+
+    // Every change was recorded, in order, as one unbroken chain.
+    let t = transitions(&h, &token);
+    let states: Vec<&str> = t.iter().map(|(_, to, _)| to.as_str()).collect();
+    assert_eq!(
+        states,
+        [
+            "policy_draft",
+            "verification_failed",
+            "verified_enforced",
+            "verification_pending",
+            "rolled_back"
+        ],
+        "{t:?}"
+    );
+    assert_eq!(t[0].0, "none");
+    for w in t.windows(2) {
+        assert_eq!(w[0].1, w[1].0, "chain broken: {t:?}");
+    }
+    assert!(t.iter().all(|(_, _, workflow)| *workflow), "{t:?}");
+}
+
+#[test]
+fn v111_reading_the_dashboard_never_writes_a_lifecycle_record() {
+    let h = harness("v111-lifecycle-read", true);
+    let (token, _) = setup_admin_session(&h.service);
+    for _ in 0..3 {
+        let l = lifecycle(&h, &token);
+        // Derived and shown, but not recorded by a read.
+        assert_eq!(l.state, "policy_draft");
+        assert_eq!(l.since_ms, None);
+    }
+    assert!(transitions(&h, &token).is_empty());
+}
+
+#[test]
+fn v111_a_policy_changed_by_hand_is_recorded_as_outside_the_workflow() {
+    let h = harness("v111-lifecycle-oob", true);
+    let (token, _) = setup_admin_session(&h.service);
+    refresh(&h, &token);
+
+    // Somebody writes a deny rule straight into Windows (Group Policy
+    // Editor), bypassing RustWard, and Windows refuses the Kingston stick.
+    MockGpo::write_entries(
+        &h.pol.0,
+        &["USB\\VID_0951&PID_1666".to_string()],
+        &[],
+        false,
+    );
+    set_kingston_problem(&h, Some(28));
+    refresh(&h, &token);
+
+    // Windows really does refuse a device, but the policy in Windows is not
+    // the policy RustWard expects: applied, not verified.
+    let l = lifecycle(&h, &token);
+    assert_eq!(l.state, "applied", "{l:?}");
+    assert!(!l.verified_enforcement);
+    assert!(!l.workflow_transition);
+
+    let t = transitions(&h, &token);
+    assert_eq!(
+        t.last().unwrap(),
+        &("policy_draft".to_string(), "applied".to_string(), false),
+        "{t:?}"
+    );
+}

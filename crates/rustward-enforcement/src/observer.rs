@@ -111,6 +111,10 @@ pub struct ObservedDevice {
     pub states: Vec<ObservedState>,
     /// Evidence level of a *current* denial.
     pub evidence: EvidenceLevel,
+    /// What is known about access to the device. Read and write are never
+    /// tested by RustWard and are always reported as not tested.
+    #[serde(default)]
+    pub access_states: Vec<crate::lifecycle::DeviceAccessState>,
     /// Turkish labels for the three UI lines.
     pub label_rustward_tr: String,
     /// "Windows politikası: …".
@@ -341,6 +345,12 @@ pub fn observe_device(
         driver_installed: installed,
         states,
         evidence,
+        access_states: crate::lifecycle::device_access_states(
+            present,
+            record.problem_code,
+            installed,
+            prevented,
+        ),
         label_rustward_tr,
         label_policy_tr,
         label_status_tr,

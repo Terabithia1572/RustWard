@@ -39,6 +39,9 @@ pub(crate) struct DashboardProtectionSummary {
     pub not_validated_banner: Option<String>,
     pub pending_policy_apply: bool,
     pub approved_policy_version: Option<u64>,
+    /// A device the policy denies is usable or unknown, or Windows holds a
+    /// conflicting rule.
+    pub contradiction: bool,
 }
 
 fn brand_has_custom_identifier(brand: &BrandEntry) -> bool {
@@ -135,12 +138,14 @@ pub(crate) fn compute_dashboard_protection(
         (
             "policy_applied_no_target".to_owned(),
             format!(
-                "Windows Grup İlkesi uygulandı ve güncel ({denied_id_count} donanım kimliği engelli); şu anda bağlı engelli USB depolama aygıtı yok."
+                "Windows Grup İlkesi uygulandı ve geri okunarak doğrulandı ({denied_id_count} donanım kimliği). Şu anda bağlı, reddedilen bir USB depolama aygıtı olmadığı için gerçek bir engel henüz gözlenmedi."
             ),
             format!(
-                "Windows Group Policy is applied and synchronized ({denied_id_count} hardware IDs blocked); no denied USB storage device is currently attached."
+                "Windows Group Policy is applied and was verified by reading it back ({denied_id_count} hardware IDs). No denied USB storage device is attached, so no actual block has been observed yet."
             ),
-            true,
+            // The policy is verified; protection of a device is not. Only an
+            // observed Windows denial counts as verified protection.
+            false,
             None,
         )
     } else if has_active_gpo_denies {
@@ -187,6 +192,7 @@ pub(crate) fn compute_dashboard_protection(
         not_validated_banner,
         pending_policy_apply,
         approved_policy_version,
+        contradiction: any_conflict_or_unblocked_deny,
     }
 }
 

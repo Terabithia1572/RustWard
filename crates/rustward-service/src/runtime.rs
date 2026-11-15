@@ -192,6 +192,9 @@ impl ServiceRuntime {
                 }
                 self.failures = 0;
                 let _ = self.app.observe_windows_enforcement();
+                // Record enforcement lifecycle changes even when no desktop
+                // application is open.
+                let _ = self.app.record_lifecycle();
                 true
             }
             Err(_) => {

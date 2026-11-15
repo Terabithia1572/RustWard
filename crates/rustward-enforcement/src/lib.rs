@@ -1,4 +1,10 @@
-//! Enforcement provider architecture. **DRY-RUN ONLY in this build.**
+//! Enforcement planning, evidence and state. **This crate never writes to
+//! Windows.**
+//!
+//! The Windows write path of the product lives in `rustward-windows`
+//! (`gpo_writer`) and is reached only through `rustward-app`, behind the
+//! administrator switch `automatic_application_enabled` (off by default).
+//! Nothing in this crate can change the registry or Group Policy.
 //!
 //! The pipeline is split into four separately typed stages so that no stage
 //! can be mistaken for another:
@@ -8,8 +14,10 @@
 //!    (descriptions of registry policy values; never written here).
 //! 3. **Activation** — [`EnforcementProvider::activate`]; always returns
 //!    [`ActivationError::ActivationDisabled`] because
-//!    [`ACTIVATION_ENABLED`] is `false` and this crate contains no code that
-//!    can write the registry or Group Policy (a test enforces it).
+//!    [`ACTIVATION_ENABLED`] is `false`: the *provider* abstraction of this
+//!    crate cannot activate anything (a test enforces that this crate holds
+//!    no write code). It does **not** mean the product has no write path;
+//!    see the note above.
 //! 4. **Verification** — only [`VerificationEvidence`] can produce
 //!    [`EnforcementState::VerifiedProtected`]; it has no public constructor
 //!    and nothing in this build creates one.
@@ -25,6 +33,7 @@ pub mod checklist;
 pub mod compound_policy;
 pub mod device_install;
 pub mod installed_assessment;
+pub mod lifecycle;
 pub mod observer;
 pub mod policy_eval;
 pub mod policy_inspect;
@@ -41,9 +50,13 @@ pub use compound_policy::{
 };
 pub use device_install::DeviceInstallRestrictionProvider;
 
-/// Compile-time switch for OS policy activation. Must stay `false` until the
-/// Windows VM acceptance phase; changing it requires implementing an
-/// activation path, which does not exist in this build.
+/// Compile-time switch of the provider abstraction in this crate. It is
+/// `false` and [`EnforcementProvider::activate`] therefore always refuses.
+///
+/// This constant does **not** gate the product's Windows write path
+/// (`rustward-windows::gpo_writer`, reached through `rustward-app`). That
+/// path is gated at run time by the administrator setting
+/// `automatic_application_enabled`, which is off by default.
 pub const ACTIVATION_ENABLED: bool = false;
 
 /// Opaque proof that the security property was observed at runtime.

@@ -149,6 +149,26 @@ pub fn text(en: &str) -> String {
     if let Some(rest) = en.strip_prefix("inventory error: ") {
         return technical("Envanter hatası.", rest);
     }
+    if let Some(rest) = en.strip_prefix("enforcement state: ") {
+        use rustward_enforcement::lifecycle::LifecycleState;
+        let out_of_band = rest.ends_with(" (changed outside the RustWard workflow)");
+        let core = rest.trim_end_matches(" (changed outside the RustWard workflow)");
+        if let Some((from, to)) = core.split_once(" -> ") {
+            let label = |code: &str| {
+                LifecycleState::from_code(code).map_or("ilk kayıt", LifecycleState::label_tr)
+            };
+            return format!(
+                "Uygulama durumu değişti: {} → {}{}",
+                label(from),
+                label(to),
+                if out_of_band {
+                    " (RustWard iş akışı dışında değişti)"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
     if en.starts_with("allowed brand ")
         && en.ends_with("contributes no allow rule; its devices will be blocked")
     {
@@ -429,6 +449,7 @@ pub fn event(e: &SecurityEvent, names: Names<'_>) -> String {
         "service_stopping" => "RustWard hizmet döngüsü durduruluyor.".into(),
         "service_degraded" => "Envanter yenileme art arda başarısız oldu; cihaz algılama zayıfladı (uygulama durumu değişmedi, hâlâ doğrulanmadı).".into(),
         "service_recovered" => "Envanter yenileme yeniden çalışıyor.".into(),
+        "enforcement_state_changed" => text(m),
         "backend_started" => format!(
             "RustWard arka ucu başlatıldı ({}).",
             if m.contains("windows_service") { "Windows hizmeti" } else { "geliştirme arka ucu" }

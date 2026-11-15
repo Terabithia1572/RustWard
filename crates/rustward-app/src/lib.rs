@@ -15,6 +15,7 @@ pub mod auth;
 mod guided;
 pub mod inventory;
 pub mod l10n;
+mod lifecycle;
 mod observation;
 mod policy_source;
 mod v11;
@@ -1316,6 +1317,26 @@ impl AppService {
         Ok(())
     }
 
+    /// Derive the enforcement lifecycle from current evidence and append an
+    /// `enforcement_state_changed` audit event when it differs from the last
+    /// recorded state. Called on every service tick and after every
+    /// successful administrator request.
+    pub fn record_lifecycle(&self) -> Result<(), IpcError> {
+        self.record_lifecycle_change(true)
+    }
+
+    /// As [`Self::record_lifecycle`]; with `establish == false` nothing is
+    /// written until a first state has been recorded.
+    fn record_lifecycle_change(&self, establish: bool) -> Result<(), IpcError> {
+        let captured = self.capture_policy_unlocked();
+        let mut g = self.lock()?;
+        if !establish && !Self::lifecycle_recorded(&g)? {
+            return Ok(());
+        }
+        self.evaluate_lifecycle(&mut g, &captured)?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn device_audit_details(
         rec: &DeviceRecord,
@@ -1910,7 +1931,7 @@ impl AppService {
 
     fn dashboard(
         &self,
-        g: &Inner,
+        g: &mut Inner,
         captured: Result<rustward_enforcement::policy_inspect::CapturedPolicy, String>,
     ) -> Result<DashboardView, IpcError> {
         let state = self.provider.status();
@@ -1982,8 +2003,8 @@ impl AppService {
                 true,
             )
         });
-        let windows_protection = self.windows_protection(g, captured)?;
-        let prot = v11::compute_dashboard_protection(
+        let windows_protection = self.windows_protection(g, captured.clone())?;
+        let mut prot = v11::compute_dashboard_protection(
             self,
             &g.store,
             compound_plan.as_ref(),
@@ -1991,6 +2012,26 @@ impl AppService {
             synthetic_data_present,
             validated.as_ref(),
         );
+        // Derived here, recorded elsewhere: a read request writes nothing.
+        let lifecycle = self.lifecycle_view(
+            g,
+            &captured,
+            compound_plan.as_ref(),
+            &windows_protection,
+            &prot,
+            false,
+        )?;
+        // One source of truth: nothing is "verified" unless the lifecycle,
+        // which needs a matching read-back and a current Windows denial,
+        // says so.
+        if !lifecycle.verified_enforcement {
+            prot.protection_verified = false;
+            if prot.protection_category == "protection_active" {
+                prot.protection_category = "protection_partial".to_owned();
+                prot.protection_detail_tr = lifecycle.detail_tr.clone();
+                prot.protection_detail_en = lifecycle.detail_en.clone();
+            }
+        }
         let policy_ref = validated.as_ref().map(|v| &v.policy);
         Ok(DashboardView {
             enforcement_state: state.code().into(),
@@ -2027,6 +2068,7 @@ impl AppService {
             pending_policy_apply: prot.pending_policy_apply,
             approved_policy_version: prot.approved_policy_version,
             startup_reconcile_status: g.startup_reconcile_status.clone(),
+            lifecycle,
         })
     }
 
@@ -2390,6 +2432,30 @@ impl Handler for AppService {
         identity: &ClientIdentity,
         auth_token: Option<&str>,
     ) -> Result<ResponseBody, IpcError> {
+        let result = self.handle_authorized(request, identity, auth_token);
+        // An administrator request may have moved the enforcement lifecycle
+        // (prepared, applied, rolled back, …): record the change now. Read
+        // requests never write. The first state is recorded by an inventory
+        // refresh (service tick or explicit refresh), so that no other
+        // request is followed by an unrelated first-observation event.
+        if result.is_ok()
+            && request.access_level() == rustward_ipc::messages::AccessLevel::Administrator
+        {
+            let establish = matches!(request, Request::RefreshInventory);
+            let _ = self.record_lifecycle_change(establish);
+        }
+        result
+    }
+}
+
+impl AppService {
+    /// Authorise and dispatch one request.
+    fn handle_authorized(
+        &self,
+        request: &Request,
+        identity: &ClientIdentity,
+        auth_token: Option<&str>,
+    ) -> Result<ResponseBody, IpcError> {
         let session_ctx = if Self::requires_authenticated_session(request) {
             let mut g = self.lock()?;
             if g.auth.is_enforced(&g.store).map_err(storage_err)? {
@@ -2523,8 +2589,8 @@ impl Handler for AppService {
             Request::GetAboutInfo => Ok(ResponseBody::AboutInfo(self.about_info())),
             Request::GetDashboard => {
                 let captured = self.capture_policy_unlocked();
-                let g = self.lock()?;
-                Ok(ResponseBody::Dashboard(self.dashboard(&g, captured)?))
+                let mut g = self.lock()?;
+                Ok(ResponseBody::Dashboard(self.dashboard(&mut g, captured)?))
             }
             Request::ListDevices { include_absent } => {
                 let captured = self.capture_policy_unlocked();

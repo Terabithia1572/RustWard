@@ -667,6 +667,58 @@ pub struct DashboardView {
     /// Outcome of service startup reconciliation (`reconciled`, `already_in_sync`, `skipped_disabled`, `failed`, `none`).
     #[serde(default)]
     pub startup_reconcile_status: Option<String>,
+    /// Explicit enforcement lifecycle, derived from evidence.
+    #[serde(default)]
+    pub lifecycle: LifecycleView,
+}
+
+/// The enforcement lifecycle state of the workstation and how it was reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifecycleView {
+    /// `simulation`, `policy_draft`, `prepared`, `awaiting_administrator`,
+    /// `applied`, `verification_pending`, `verified_enforced`,
+    /// `verification_failed`, `rollback_pending`, `rolled_back`, `unknown`.
+    pub state: String,
+    /// Turkish label.
+    pub label_tr: String,
+    /// English label.
+    pub label_en: String,
+    /// Turkish explanation of the evidence behind the state.
+    pub detail_tr: String,
+    /// English explanation.
+    pub detail_en: String,
+    /// `windows` when the state rests on Windows policy and device state,
+    /// `preview` when no Windows evidence exists.
+    pub evidence: String,
+    /// True only in `verified_enforced`.
+    pub verified_enforcement: bool,
+    /// Devices whose installation Windows refuses right now.
+    pub denied_now: u32,
+    /// When the current state was first recorded (UTC ms).
+    pub since_ms: Option<i64>,
+    /// State recorded before the current one.
+    pub previous_state: Option<String>,
+    /// False when the last change did not follow RustWard's workflow (for
+    /// example Group Policy edited by hand).
+    pub workflow_transition: bool,
+}
+
+impl Default for LifecycleView {
+    fn default() -> Self {
+        Self {
+            state: "unknown".into(),
+            label_tr: "Bilinmiyor".into(),
+            label_en: "Unknown".into(),
+            detail_tr: String::new(),
+            detail_en: String::new(),
+            evidence: "preview".into(),
+            verified_enforcement: false,
+            denied_now: 0,
+            since_ms: None,
+            previous_state: None,
+            workflow_transition: true,
+        }
+    }
 }
 
 /// Identifier view.
@@ -993,6 +1045,9 @@ pub struct SimulationView {
 }
 
 /// A successful response.
+// One response is built per request and serialised straight away; boxing the
+// dashboard would only move the same bytes to the heap.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum ResponseBody {
