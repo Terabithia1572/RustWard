@@ -1,8 +1,10 @@
 # Test results — RustWard 1.1.1
 
-**Date:** 2026-11-15. **Source:** branch `release/v1.1.x-completion`.
-Automated checks ran on commit `24d5914` (the commit the release files were
-built from). Later commits change documents and add a test launcher only.
+**Date:** 2026-11-16 (first issued 2026-11-15). **Source:** branch `release/v1.1.x-completion`.
+The release files were built from commit `e131993` (section 1.4). The
+automated checks were run on that commit: 18 of 18 gates. The Windows-target
+check ran on `24d5914`, whose Rust and application sources are identical
+(same tree hashes).
 
 Every row names where it ran: **Linux** (container, no Windows), **Windows
 host** (the build machine, build only — never used for policy tests),
@@ -73,33 +75,46 @@ works.
 
 ### 1.4 Native build and packaging — Windows host
 
-Build log `build-logs\20261115-183121`, commit `24d5914`, rustc 1.92.0,
-MSVC 14.51, Node.js 24.17.0. Exit code 0.
+**Release source commit: `e131993b0d06096590a312b65efa9e6e0d5c920b`**, source
+tree clean (recorded by the build). Build log `build-logs\20261116-220655`,
+rustc 1.92.0, MSVC 14.51, Node.js 24.17.0, build host Windows 11 Pro 23H2.
+Exit code 0. Every step passed: frontend install, release build, offline
+asset check, preview build, service / inventory / notifier build, MSI
+bundle.
 
-| Step | Result |
+| File | Size (bytes) | SHA-256 | Source commit |
+|---|---|---|---|
+| `RustWard-v1.1.1-x64-Setup.msi` | 220,647,424 | `3b044c3af2605735655a22cdcfab352a84c98ef617c90d9da75d6541042c7f60` | `e131993` |
+| `RustWard-v1.1.1-Portable.zip` | 5,189,661 | `accc5a487498def1e01ef4b7d2f5d32f0d7d552c46b585112f76e8be59b61385` | `e131993` |
+| `RustWard-v1.1.1.exe` | 4,574,208 | `eca40d5a88ab9c9a0a214f266b66c35238326f0066dbea9c08c9c2d6563d0941` | `e131993` |
+
+Verification of the packaged files, from a second environment (Linux):
+
+| Check | Result |
 |---|---|
-| Frontend install and release build of the desktop application | PASS (124 s) |
-| Offline asset check | PASS |
-| Preview build | PASS |
-| Service, inventory tool, notifier (release, with Event Log message table) | PASS (83 s) |
-| MSI bundle | PASS (137 s) |
-| MSI opened read-only: service entry (LocalSystem), service and notifier files, service control, Event Log source, data-folder permissions `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` | all present |
-| Build machine isolation: no `RustWardService` installed on the host | confirmed by the build script |
+| `sha256sum -c SHA256SUMS.txt` | 3 of 3 OK |
+| `BUILD-INFO.txt`: commit `e131993`, source tree `clean`, no local folder path | Confirmed (also for the copy inside the ZIP) |
+| Portable ZIP unpacked: 17 files | Each one compared: 4 executables and the launcher equal the build outputs byte for byte; 11 documents and templates equal the files at commit `e131993`; `BUILD-INFO.txt` is the same record, written before the MSI lines were added |
+| ZIP entry names | Forward slashes; unpacks without warnings |
+| MSI unpacked with `msiextract` | `rustward-service.exe` `5314957fe6f6…f62ce` and `rustward-notifier.exe` `773edf8d7185…b2bb` equal the build outputs byte for byte |
+| Application inside the MSI (`rustward-desktop.exe`, `3a2befe8b441…f8da`) against the standalone `RustWard-v1.1.1.exe` | Same size; **27 bytes differ**, in four places: the link timestamp (twice), the debug identifier, and Tauri's bundle-type marker (`UNK` in the standalone file, `MSI` in the installed one). The installer builds the application a second time from the same commit. No code or data difference |
+| MSI tables | Product version 1.1.1, per-machine; service `RustWardService`, LocalSystem, automatic start; data-folder permissions `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`; upgrade from lower versions allowed, downgrade refused |
+| Commit embedded in `rustward-service.exe` | `e131993…` present; the previous build's commit absent |
 
-| File | Size (bytes) | SHA-256 |
-|---|---|---|
-| `RustWard-v1.1.1-x64-Setup.msi` | 220,647,424 | `bf0bc432f79cfb74beb3d35dc79a03a430e7f8f2bfc68ca36e1855c1bda410f0` |
-| `RustWard-v1.1.1-Portable.zip` | 5,189,568 | `9c6473f07dc4e6c083c01ab209656188799278de20a17785ea0d37dab24e831e` |
-| `RustWard-v1.1.1.exe` | 4,574,208 | `07f4378f30e8960cf9bd1c41a658bf0dcfe4999fc5af7ecb18dc516313bb64c8` |
+Reproducibility, as far as two builds a day apart show it:
+`rustward-notifier.exe` and `rustward-inventory.exe` came out byte-identical.
+The service and the application differ, by design, in the embedded commit
+and time. Full reproducibility is not claimed.
 
-- `SHA256SUMS.txt` re-checked with `sha256sum -c` from a second environment:
-  all three OK.
-- Portable ZIP content checked: application, `service\` (3 executables),
-  `config\` (2 templates), `docs\` (8 documents), `README-PORTABLE.txt`,
-  `BUILD-INFO.txt`.
-- Not signed. Not an EXE installer. Reproducibility not tested.
-- Known cosmetic defect: `BUILD-INFO.txt` labels the host "Windows 10 Pro"
-  with build 22631, which is Windows 11.
+**Superseded build.** A first build from commit `24d5914` (2026-11-15) is
+kept in `dist\v1.1.1-superseded-24d5914\` and is **not** a release
+candidate. Its program sources were identical to `e131993` (same tree
+hashes for `crates`, `apps`, `packaging`, `config`, `Cargo.lock`), but it
+carried the older commit in its label, its `BUILD-INFO.txt` contained the
+build machine's folder path, and its ZIP used backslash entry names. Its
+checksums (`bf0bc432…`, `9c6473f0…`, `07f4378f…`) must not be used.
+
+Not signed. Not an EXE installer.
 
 ### 1.5 Required test topics and where they are covered (all on doubles, Linux)
 
@@ -157,10 +172,30 @@ None in the executed set.
 | Seagate denial on a device | A Seagate USB device |
 | SanDisk identity re-verification | A SanDisk stick that reports SanDisk identifiers; the stick used earlier reported a generic controller identity |
 
+## 4a. Windows validation matrix — status on 2026-11-16
+
+Files under test: build `e131993`. **No test in this matrix has been run.**
+
+| Test | Status | Reason / next step |
+|---|---|---|
+| Fresh installation | NOT RUN | The VM is running under another session and is not a clean machine; a clean machine needs a clone or an approved revert (`VM-VALIDATION-PLAN-1.1.1.md` §3) |
+| Upgrade from the previous version | NOT RUN | Same; needs 1.1.0 installed on a clean machine first |
+| Application startup and shutdown | NOT RUN | Same |
+| Kingston deny regression | NOT RUN | Needs the owner's authorization and the owner to apply the policy by hand |
+| Allowed-device behaviour, verified SanDisk hardware | BLOCKED | No SanDisk stick with verified identifiers |
+| TÜBİTAK / SIR II | BLOCKED | No device and no identifiers |
+| Rollback and restoration | NOT RUN | Follows the Kingston regression |
+| Internal disk protection | NOT RUN | On Windows. (Automated tests against doubles pass; that is not this test.) |
+| USB keyboard and mouse compatibility | NOT RUN | Needs USB input devices passed through to the guest during the regression |
+| USB printer compatibility | BLOCKED | No USB printer available to the test |
+| Read/write access verification | NOT RUN | By hand, on a dedicated test stick, after the regression and after rollback |
+| Dashboard evidence and lifecycle accuracy | NOT RUN | On Windows. (Automated tests pass; not this test.) |
+
 ## 5. Requires the Windows VM — not executed for 1.1.1
 
-The VM is powered off; its current disk state follows work by another tool
-on other versions, and its snapshot tree changed. Starting from it, or
+On 2026-11-16 the VM was found running, with a snapshot ("Snapshot 15")
+taken minutes earlier by another session; its state follows work on other
+versions. See `VM-VALIDATION-PLAN-1.1.1.md`. Starting from it, or
 reverting it, is the owner's decision. Every policy change in the VM needs
 explicit authorization and is carried out by the owner.
 
