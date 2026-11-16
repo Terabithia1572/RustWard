@@ -4,6 +4,20 @@ For every 1.1.x release. A tag is created only when every line in sections
 1 to 5 is ticked with evidence in `TEST-RESULTS-V1.1.md`. Existing tags are
 never moved or deleted; nothing is force-pushed.
 
+## 0. Which commit a release is
+
+- The **release source commit** is the commit the files were built from. Its
+  full SHA is embedded in the executables and written in `BUILD-INFO.txt`,
+  together with the state of the source tree (`clean` is required).
+- The tag `v<version>` is placed on that commit, never on a later one.
+- Test results and checksums are recorded in a later, documents-only commit
+  on the same branch. A commit cannot contain the checksum of files built
+  from itself.
+- If anything other than those evidence documents changes after the build,
+  the files are rebuilt and every test on them is repeated.
+- Files from a superseded build are kept apart under a folder named after
+  their commit and are never called final.
+
 ## 1. Source
 
 - [ ] Work is on a release branch created from the previous tag.
@@ -27,6 +41,8 @@ never moved or deleted; nothing is force-pushed.
 - [ ] `BUILD-RUSTWARD.cmd` on Windows x64 completes with exit code 0.
 - [ ] MSI, application EXE, portable ZIP and `SHA256SUMS.txt` exist under
       `dist\v<version>\`.
+- [ ] `BUILD-INFO.txt` shows the release source commit, source tree
+      `clean`, and no local folder path.
 - [ ] Checksums re-computed on a second machine match.
 - [ ] The portable ZIP contains `README-PORTABLE.txt`, `config\`, `docs\`
       and `service\`.

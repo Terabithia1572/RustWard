@@ -49,7 +49,7 @@ existing one.
 | S-4 | High | A failed device restart silently fell back to removing the device | **Fixed.** Failure is reported; the administrator reconnects the device |
 | S-5 | High | The service re-applied the stored policy at every start, unattended | **Fixed.** Off by default; needs two administrator switches; otherwise drift is only reported |
 | S-6 | Medium | Rollback removed any entry starting with `USBSTOR\` or `SCSI\DISK`, including entries created by hand | **Fixed.** Only entries RustWard applied are removed; the comparison with Windows uses the same ownership rule |
-| S-7 | Medium | Policy is written through the Group Policy interface **and** directly into `HKLM\SOFTWARE\Policies\…\DeviceInstall\Restrictions` | **Open.** See section 4 |
+| S-7 | Medium | Policy is written through the Group Policy interface **and** directly into `HKLM\SOFTWARE\Policies\…\DeviceInstall\Restrictions`; in rollback, errors of the supported interface are discarded | **Open.** Code path, impact and options in section 4a |
 | S-8 | Medium | `ACTIVATION_ENABLED = false` and its documentation claimed no write path existed | **Fixed.** Documentation corrected; a real runtime gate exists |
 | S-9 | Low | A unit test would have run `pnputil` on a Windows build machine | **Fixed** |
 | S-10 | High | Apply and rollback were recorded as successful when no backend existed or the write was not confirmed | **Fixed.** Success is recorded only after Windows was read back and equals the plan; otherwise the request fails and a critical event is recorded |
@@ -85,6 +85,79 @@ Residual risk that keeps the verdict conditional:
 4. **Local administrators are outside the threat model.** An administrator
    can change policy without RustWard; RustWard detects and records the
    difference but cannot prevent it.
+
+## 4a. Finding S-7 in detail — the direct registry write
+
+Investigated 2026-11-16 by reading the code. **Nothing was changed in the
+writer and nothing was executed.** The finding stays open.
+
+### Code path
+
+All in `crates/rustward-windows/src/gpo_writer.rs`, reached only through
+`effective_gpo_backend()` in `crates/rustward-app/src/guided.rs`, which
+refuses while automatic application is off.
+
+| Caller in `guided.rs` | Request |
+|---|---|
+| `apply_compound_policy_direct` | Apply the brand policy plan |
+| `apply_device_block_direct` | Block one device |
+| `restore_device_policy_direct`, `rollback_compound_policy_direct` | Roll back |
+| `reconcile_startup` | Re-apply at service start (second switch) |
+
+**Apply** — `apply_compound_policy_preserving`:
+
+1. Opens the local machine policy object through the documented interface
+   (`IGroupPolicyObject::OpenLocalMachineGPO`, `GetRegistryKey`).
+2. Writes the restriction values into that object's own hive
+   (`write_compound_restrictions_hive(h_gpo_root, …)`). Supported.
+3. `IGroupPolicyObject::Save` — writes `Registry.pol` and raises the policy
+   version. Supported. An error here stops the operation.
+4. **Writes the same values a second time, directly, under
+   `HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions`**
+   (`write_compound_restrictions_hive(HKEY_LOCAL_MACHINE, …)`). The source
+   comment gives the reason: the values should be visible to device
+   installation immediately, without waiting for policy processing.
+5. Forces a machine policy refresh (`RefreshPolicyEx`) and a device rescan
+   (`pnputil /scan-devices`).
+
+**Roll back** — `restore_compound_policy_preserving`:
+
+1. Steps 1 to 3 as above, but **every error is discarded** (`let _ = …` on
+   the hive write and on `Save`).
+2. Direct write or delete under `HKLM\SOFTWARE\Policies\…\Restrictions`.
+   This is the only step whose error is returned.
+3. Policy refresh and device rescan.
+
+### Impact
+
+| # | Effect | Severity |
+|---|---|---|
+| a | In apply, step 4 is redundant when steps 3 and 5 work: Windows' own policy processing writes the same values. It is a shortcut around the wait, and it is the kind of write the project's security boundary names ("direct registry modification as a substitute for supported policy management"). | Medium |
+| b | In rollback the roles are reversed: the supported store may fail silently and the direct write decides the result. If `Registry.pol` still holds the entries, the refresh that follows immediately can put them back. The policy would return after a rollback that looked successful. | Medium–High |
+| c | Two stores can disagree. `gpresult` and the Group Policy editor show the policy store; device installation reads the registry. An administrator checking with Windows tools can see a different state from the one in force. | Medium |
+| d | The clean-up helper deletes the whole `DenyDeviceIDs` list and the `AllowDeviceIDs` and `AllowDenyLayered` values. It is called only when nothing is left to preserve, so entries of others are not removed, but this depends on the ownership logic in the caller being right. | Low |
+| e | On a domain-joined machine a domain policy would overwrite the direct values at the next refresh. Out of scope for the target (standalone machines) but not guarded. | Low |
+
+What limits the impact in 1.1.1: the path cannot run unless an administrator
+turned automatic application on; after apply and after rollback the service
+reads Windows back and records success only when the values match; the
+lifecycle is recomputed from Windows on every service tick, so a policy that
+returns is recorded as a change that did not come through RustWard. These
+detect effect (b); they do not prevent it.
+
+### Remediation options
+
+| Option | Change | Cost and risk |
+|---|---|---|
+| A | Remove the direct write from apply and rollback. Rely on `Save` and the forced refresh, then wait a bounded time for the values to appear and report "applied, waiting for Windows" if they do not. | The correct end state. Changes behaviour that was observed to work in the VM; the refresh is asynchronous, so the wait and its failure message must be tested on Windows 10 and 11. |
+| B | Keep the direct write, but make every policy-store error in rollback fatal and reported. | Small. Removes effect (b). Keeps effects (a) and (c). |
+| C | Remove the automatic writer from 1.1.x; ship the administrator-guided route only. | No write path left. Loses the one-click apply that 1.0 and 1.1.0 advertised. |
+| D | Leave the code as it is, off by default. | **Current state.** Acceptable only because the default route does not use it. |
+
+Recommendation: B together with A, implemented and tested in the Windows VM
+in one step; until then D. No option was implemented in this review,
+because none can be verified without running on Windows, and an untested
+change to a privileged write path is worse than a documented one.
 
 ## 5. Desktop application
 
@@ -147,7 +220,7 @@ Residual risk that keeps the verdict conditional:
 
 ## 11. Conditions for passing automatic application later
 
-1. Remove or justify the direct `HKLM` write (S-7) and re-test.
+1. Resolve S-7 by option A and B of section 4a and re-test.
 2. Run apply, read-back, rollback and startup behaviour of 1.1.1 in the
    Windows 10 VM, including a machine state with an internal disk of a
    denied brand (a second virtual SATA disk with a matching model string is

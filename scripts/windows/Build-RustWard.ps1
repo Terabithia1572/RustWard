@@ -59,6 +59,13 @@ $Dist = Join-Path $Root 'dist'
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 $Summary = Join-Path $Logs 'ozet.txt'
 
+# BUILD-INFO.txt is shipped. It must not contain the build machine's folder
+# (which includes a user name), so paths are written relative to the repository.
+function Remove-RootPath {
+    param([object[]]$Lines)
+    @($Lines | ForEach-Object { ([string]$_).Replace($Root + '\', '') })
+}
+
 function Write-Info([string]$Text) {
     Write-Host $Text
     Add-Content -Path $Summary -Value $Text -Encoding UTF8
@@ -175,6 +182,9 @@ Write-Info '== Ön koşullar'
 if ($env:OS -ne 'Windows_NT') { Exit-Build 10 'Bu betik yalnızca Windows üzerinde çalışır.' '' }
 if (-not [Environment]::Is64BitOperatingSystem) { Exit-Build 11 '64 bit Windows gerekli.' '' }
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+# Windows 11 still reports the product name 'Windows 10' in this key; the build number decides.
+$hostName = [string]$cv.ProductName
+if ([int]$cv.CurrentBuild -ge 22000) { $hostName = $hostName -replace 'Windows 10', 'Windows 11' }
 Write-Info ("Windows: {0} {1}, derleme {2}.{3}" -f $cv.ProductName, $cv.DisplayVersion, $cv.CurrentBuild, $cv.UBR)
 
 # Programs started from Explorer may not see PATH changes made by the Rust or
@@ -295,9 +305,21 @@ try {
     $shaOut = (& cmd.exe /d /c "git -C `"$Root`" rev-parse HEAD 2>nul") -join ''
     if ($shaOut) { $commit = $shaOut.Trim() }
 } catch { $null = $_ }
+# A release build must come from a committed, unmodified tree. The state is
+# recorded; a modified tree is labelled and never passes as a release build.
+$treeState = 'unknown'
+if ($commit -ne 'unknown') {
+    try {
+        $porcelain = @(& cmd.exe /d /c "git -C `"$Root`" status --porcelain 2>nul")
+        if ($LASTEXITCODE -eq 0) { $treeState = if ($porcelain.Count -gt 0) { 'dirty' } else { 'clean' } }
+    } catch { $null = $_ }
+}
 $env:RUSTWARD_GIT_SHA = $commit
 $env:RUSTWARD_BUILD_TIMESTAMP = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-Write-Info ("Surum: v{0}  RUSTWARD_GIT_SHA={1}  RUSTWARD_BUILD_TIMESTAMP={2}" -f $ProductVersion, $env:RUSTWARD_GIT_SHA, $env:RUSTWARD_BUILD_TIMESTAMP)
+Write-Info ("Surum: v{0}  RUSTWARD_GIT_SHA={1}  kaynak agaci={2}  RUSTWARD_BUILD_TIMESTAMP={3}" -f $ProductVersion, $env:RUSTWARD_GIT_SHA, $treeState, $env:RUSTWARD_BUILD_TIMESTAMP)
+if ($treeState -ne 'clean') {
+    Write-Host "UYARI: kaynak agaci '$treeState'. Bu derleme bir SURUM derlemesi DEGILDIR." -ForegroundColor Yellow
+}
 
 # ---------------------------------------------------------------- 3. Release
 if ((Invoke-Logged 'tauri-build-release' $App 'npx tauri build --no-bundle') -ne 0) {
@@ -338,12 +360,14 @@ $dumpbin = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC') -Recurse -Fil
 $info = @(
     'RustWard Windows derleme bilgisi'
     "Sürüm: v$ProductVersion   Tarih: $Stamp   Commit: $commit"
+    "Kaynak ağacı / source tree: $treeState$(if ($treeState -ne 'clean') { '   *** SÜRÜM DERLEMESİ DEĞİLDİR / NOT A RELEASE BUILD ***' })"
     "Build Timestamp: $($env:RUSTWARD_BUILD_TIMESTAMP)"
-    ("Windows: {0} {1} {2}.{3}" -f $cv.ProductName, $cv.DisplayVersion, $cv.CurrentBuild, $cv.UBR)
+    ("Derleme makinesi / build host: {0} {1} {2}.{3}" -f $hostName, $cv.DisplayVersion, $cv.CurrentBuild, $cv.UBR)
     ("rustc: " + (($rustcInfo -split "`n")[0]))
     "Node.js: $nodeV   WebView2 Runtime: $wv"
     ''
-    "Yönetici kimlik doğrulaması, kalıcı onaylı Windows Grup İlkesi uygulama desteği ve masaüstü bildirim ajanı içeren v$ProductVersion derlemesi."
+    "v${ProductVersion}: yönetici kimlik doğrulaması, denetim kaydı, masaüstü bildirim ajanı. Otomatik Windows ilkesi uygulaması varsayılan olarak KAPALIDIR; kurulum hiçbir Windows ilkesini değiştirmez."
+    "Dosyalar kod imzalı DEĞİLDİR. / The files are NOT code-signed."
     ''
 )
 foreach ($b in $builds) {
@@ -375,7 +399,7 @@ $info += 'service\rustward-service.exe : RustWard Windows hizmeti (Olay Günlü�
 $info += 'service\rustward-inventory.exe : salt okunur envanter ve politika inceleme aracı.'
 $info += 'service\rustward-notifier.exe : oturum dışı yükseltilmemiş Windows bildirim ajanı (salt okunur durum kanalı).'
 $info += 'Taşınabilirlik doğrulanmadı: WebView2 Runtime gerekir; yukarıdaki DLL listesi dışındaki bağımlılıklar denetlenmedi.'
-$info | Out-File -FilePath (Join-Path $Dist 'BUILD-INFO.txt') -Encoding UTF8
+(Remove-RootPath $info) | Out-File -FilePath (Join-Path $Dist 'BUILD-INFO.txt') -Encoding UTF8
 
 @(
     '@echo off'
@@ -435,7 +459,27 @@ $zipItems = @(
     $portableConfig,
     $portableDocs
 )
-Compress-Archive -Path $zipItems -DestinationPath $versionZipPath -Force
+# Written entry by entry with forward slashes. Compress-Archive on Windows
+# PowerShell 5.1 stores backslashes, which other unzip tools mishandle.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path -LiteralPath $versionZipPath) { Remove-Item -LiteralPath $versionZipPath -Force }
+$zip = [System.IO.Compression.ZipFile]::Open($versionZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($item in $zipItems) {
+        if (Test-Path -LiteralPath $item -PathType Container) {
+            $leaf = Split-Path -Leaf $item
+            foreach ($f in (Get-ChildItem -LiteralPath $item -Recurse -File | Sort-Object FullName)) {
+                $rel = $leaf + '/' + $f.FullName.Substring($item.Length + 1).Replace('\', '/')
+                $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+            }
+        }
+        else {
+            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item, (Split-Path -Leaf $item), [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+    }
+}
+finally { $zip.Dispose() }
 
 $checksumLines = @(
     ("{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -LiteralPath $versionExePath).Hash.ToLowerInvariant(), $versionExeName),
@@ -499,11 +543,11 @@ if (-not $SkipMsi) {
         else {
             $msiNote = "MSI oluşturuldu ancak bir veya daha fazla bileşen doğrulanamadı: $versionMsiPath  SHA-256 $mh"
         }
-        Add-Content -Path (Join-Path $Dist 'BUILD-INFO.txt') -Value ($checks + $msiNote) -Encoding UTF8
+        Add-Content -Path (Join-Path $Dist 'BUILD-INFO.txt') -Value (Remove-RootPath (@($checks) + $msiNote)) -Encoding UTF8
     }
     else {
         $msiNote = "MSI oluşturulamadı (çıkış kodu $code). EXE dosyaları geçerlidir. Günlük: $Logs\tauri-build-msi.log"
-        Add-Content -Path (Join-Path $Dist 'BUILD-INFO.txt') -Value $msiNote -Encoding UTF8
+        Add-Content -Path (Join-Path $Dist 'BUILD-INFO.txt') -Value (Remove-RootPath @($msiNote)) -Encoding UTF8
     }
 }
 # LF line endings, so that `sha256sum -c` accepts the file as well as
