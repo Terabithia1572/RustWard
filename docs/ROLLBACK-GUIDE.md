@@ -18,6 +18,11 @@ use.
 
 ## Route 1 — Roll back in RustWard (automatic application on)
 
+**Not available in 1.1.1:** automatic application is locked while security
+finding S-7 is open, and the *Restore Windows Policy / Rollback* button is
+refused with that explanation. Use route 2. The steps below apply to a later
+version.
+
 1. Sign in as an administrator.
 2. *Allowed devices* → the policy plan → **Restore Windows Policy / Rollback**.
 3. RustWard removes only the entries it applied. Entries created by hand or

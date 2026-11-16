@@ -227,6 +227,51 @@ mod tests {
         assert_eq!(v["data"]["service"]["backend"], "dev_backend");
     }
 
+    /// The administrator approval button sends `apply_compound_policy`
+    /// through the one registered command. The request must be accepted by
+    /// the command layer and must end in an explicit, typed result: never a
+    /// hang and never a silent success. (Development backend: it cannot
+    /// change Windows, and says so.)
+    #[test]
+    fn apply_request_round_trips_through_ipc_call_and_ends_in_an_explicit_result() {
+        let h = harness("apply");
+        let request = |version: u64| {
+            json!({ "request": {
+                "type": "apply_compound_policy",
+                "retroactive": true,
+                "expected_policy_version": version
+            }})
+        };
+
+        // A malformed request is rejected by validation, not ignored.
+        let invalid = invoke(&h, "ipc_call", request(0)).unwrap_err();
+        assert_eq!(invalid["code"], "invalid_request");
+
+        // Not signed in: refused as unauthorized, not ignored.
+        let unauth = invoke(&h, "ipc_call", request(1)).unwrap_err();
+        assert_eq!(unauth["code"], "unauthorized");
+
+        setup_admin(&h);
+        let plan = invoke(
+            &h,
+            "ipc_call",
+            json!({ "request": { "type": "get_compound_policy_plan" } }),
+        )
+        .unwrap();
+        let version = plan["data"]["policy_version"].as_u64().unwrap();
+        let e = invoke(&h, "ipc_call", request(version)).unwrap_err();
+        assert!(e["code"].is_string(), "{e}");
+        assert!(
+            e["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Windows was not changed")),
+            "{e}"
+        );
+
+        // A command that is not registered is rejected by the command layer.
+        assert!(invoke(&h, "apply_compound_policy", json!({})).is_err());
+    }
+
     fn setup_admin(h: &Harness) {
         let res = invoke(
             h,

@@ -19,10 +19,10 @@ marked where they need confirmation in the test VM.
 | Code signing, tamper protection | **None.** Not claimed anywhere |
 | Dependencies | No known vulnerability in shipped dependencies |
 
-**Verdict on automatic application:** the review does **not** pass it for
-enabled-by-default use. 1.1.1 therefore ships with it off, and the
-administrator-guided workflow is the default route. An administrator can
-turn it on knowingly; that act is recorded.
+**Verdict on automatic application:** the review does **not** pass it.
+1.1.1 ships with the built-in writer **locked** while finding S-7 is open
+(section 4b): it cannot be turned on, and the administrator-guided workflow
+is the only route.
 
 ## 2. The restriction this review starts from
 
@@ -61,7 +61,7 @@ existing one.
 
 | Aspect | State in 1.1.1 |
 |---|---|
-| Who can enable it | A Windows administrator, elevated, signed in as a RustWard administrator |
+| Who can enable it | **Nobody in 1.1.1** — held back by the open finding S-7 (section 4b). The rows below describe the gate that remains underneath the hold |
 | Default | Off; off after upgrade from 1.1.0 |
 | Enforcement of "off" | A single choke point hands every write path a backend that refuses. Tested |
 | What it can change when on | Device Installation Restrictions values owned by RustWard; restart and rescan of a USB storage device (instance IDs starting with `USB\` or `USBSTOR\` only). Nothing else |
@@ -158,6 +158,65 @@ Recommendation: B together with A, implemented and tested in the Windows VM
 in one step; until then D. No option was implemented in this review,
 because none can be verified without running on Windows, and an untested
 change to a privileged write path is worse than a documented one.
+
+## 4b. Hold on the built-in writer, and the least-privilege design that would replace it
+
+Added 2026-11-16, after a report that the approval button "did nothing"
+(`BUG-ADMIN-APPROVAL-BUTTON-1.1.1.md`).
+
+### The hold (implemented)
+
+While S-7 is open the built-in Windows writer cannot be reached:
+
+| Point | Behaviour in 1.1.1 |
+|---|---|
+| Constant | `AUTOMATIC_WRITER_SECURITY_HOLD = Some("S-7")` in `rustward-app/src/guided.rs` |
+| Settings switch | The service refuses to turn it on (`feature_disabled`), records `automatic_application_enable_refused`, saves nothing. The screen shows the switch locked with the reason |
+| Apply, block one device, roll back, recover a device | Refused before any work, with the typed code `feature_disabled`, a message in Turkish and English, and the record `windows_change_refused` |
+| Plan view | `can_apply = false` with the reason, so the button is disabled and explained |
+| Startup re-application | Reports drift only |
+| Lifting the hold | A source change (`None`), to be made only together with the fix for S-7 and its verification on Windows |
+
+The hold is on the built-in writer only. A test double injected by a test is
+governed by the administrator switch alone, so the workflow logic stays
+covered by automated tests.
+
+### Evaluated: per-operation elevation with a narrow helper
+
+The design asked for: the desktop application runs without elevation; UAC is
+requested only for the approved operation; a narrow, authenticated helper or
+service boundary; the plan is validated before it is applied; Windows is read
+back; success only on a match; rollback ownership and audit kept.
+
+| Element | Assessment |
+|---|---|
+| Unelevated desktop application | Possible today for reading. Administrator requests need the admin pipe, which accepts only elevated administrators; that check would move to the helper |
+| Who writes | Writing machine policy needs administrator rights in any design. A UAC-elevated one-shot helper process is the least privilege that can do it; the LocalSystem service would then not need to write at all |
+| What the helper may do | Exactly one thing: apply or remove a plan, given by its revision identifier, that the service prepared and stored. It takes no identifiers, paths or commands from the caller. It re-validates every identifier, re-checks internal-disk matches against the current inventory, and refuses a plan whose hash differs from the stored one |
+| How it writes | Only `IGroupPolicyObject` (open, write the policy object's own hive, `Save`) and `RefreshPolicyEx`. **No direct registry write** — this is option A of section 4a |
+| Authentication | Started by the desktop application through the Windows elevation prompt; proves its plan to the service by the stored plan hash; the service records who asked and who approved |
+| Read-back | Done by the service's existing read-only observer, not by the helper, so the writer does not verify itself. Asynchronous policy processing needs a bounded wait and a "waiting for Windows" result |
+| Outcomes | Approved and verified; UAC cancelled (helper never starts — recorded by the service as abandoned after a timeout); refused by validation; write failed; read-back mismatch |
+
+Why it is **not implemented in 1.1.1 — BLOCKED**:
+
+1. It is a new privileged writer. The project's boundary forbids introducing
+   one, or activating the existing one, without a completed review and
+   verification on Windows. Neither exists.
+2. Its correctness depends on Windows behaviour that cannot be tested here:
+   the elevation prompt, the timing of policy processing after `Save`, and
+   the removal of the direct write that the VM runs so far relied on.
+3. It changes the installer (a new executable with a manifest) and the IPC
+   contract.
+
+What unblocks it: a decision to build it; a Windows VM for development, not
+only for acceptance; S-7 fixed by option A; and a review by a second person.
+
+### Consequence for 1.1.1
+
+RustWard 1.1.1 is an observe, decide, verify and audit product. Windows
+policy is applied and removed by the administrator by hand. This is the
+honest scope of the version.
 
 ## 5. Desktop application
 

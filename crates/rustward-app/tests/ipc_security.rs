@@ -609,7 +609,12 @@ fn duplicate_non_versioned_admin_requests_are_harmless_and_audited() {
     let ResponseBody::Settings(now) = s.handle(&Request::GetSettings, &admin()).unwrap() else {
         panic!()
     };
-    assert_eq!(now, settings, "settings updates are idempotent");
+    // The hold marker is added by the service and is not part of what was saved.
+    let saved = SettingsView {
+        automatic_application_hold: None,
+        ..now
+    };
+    assert_eq!(saved, settings, "settings updates are idempotent");
     let ResponseBody::Backups(b) = s.handle(&Request::ListBackups, &admin()).unwrap() else {
         panic!()
     };
@@ -714,4 +719,133 @@ fn unidentified_callers_are_refused_audited_and_change_nothing() {
         failures[0]
     );
     assert!(failures[0].contains("1368"));
+}
+
+fn events_named(s: &AppService, kind: &str) -> Vec<String> {
+    let ResponseBody::Events(e) = s
+        .handle(
+            &Request::ListEvents {
+                query: rustward_ipc::messages::EventQuery {
+                    kind: Some(kind.into()),
+                    ..rustward_ipc::messages::EventQuery::default()
+                },
+            },
+            &admin(),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    e.into_iter().map(|e| e.message).collect()
+}
+
+/// The service as it is wired in production: no injected backend, the
+/// built-in Windows writer. While security finding S-7 is open that writer
+/// cannot be reached, whatever is requested.
+#[test]
+fn v111_the_builtin_writer_cannot_be_enabled_while_the_security_finding_is_open() {
+    assert_eq!(rustward_app::AUTOMATIC_WRITER_SECURITY_HOLD, Some("S-7"));
+    let dir = TempDir::new("hold-enable");
+    let s = service(&dir, Arc::new(ManualClock::new(1_793_836_800_000)));
+
+    // The settings screen is told about the hold.
+    let ResponseBody::Settings(view) = s.handle(&Request::GetSettings, &admin()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(view.automatic_application_hold.as_deref(), Some("S-7"));
+    assert!(!view.automatic_application_enabled);
+
+    // Turning the switch on is refused, typed, bilingual and audited.
+    let e = s
+        .handle(
+            &Request::UpdateSettings {
+                settings: SettingsView {
+                    automatic_application_enabled: true,
+                    ..view.clone()
+                },
+            },
+            &admin(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::FeatureDisabled, "{e:?}");
+    assert!(e.message.contains("S-7"), "{}", e.message);
+    assert!(e.message_tr.as_deref().is_some_and(|m| m.contains("S-7")));
+    assert_eq!(
+        events_named(&s, "automatic_application_enable_refused").len(),
+        1
+    );
+    assert!(events_named(&s, "automatic_application_enabled").is_empty());
+
+    // Nothing was saved.
+    let ResponseBody::Settings(after) = s.handle(&Request::GetSettings, &admin()).unwrap() else {
+        panic!()
+    };
+    assert!(!after.automatic_application_enabled);
+}
+
+#[test]
+fn v111_a_request_to_change_windows_ends_in_a_typed_audited_refusal() {
+    let dir = TempDir::new("hold-apply");
+    let s = service(&dir, Arc::new(ManualClock::new(1_793_836_800_000)));
+
+    // The plan says up front that it cannot be applied, and why.
+    let ResponseBody::CompoundPolicyPlan(plan) =
+        s.handle(&Request::GetCompoundPolicyPlan, &admin()).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!plan.can_apply);
+    assert!(
+        plan.blocker_reason
+            .as_ref()
+            .is_some_and(|b| b.en.contains("S-7") && b.tr.contains("S-7")),
+        "{:?}",
+        plan.blocker_reason
+    );
+
+    for request in [
+        Request::ApplyCompoundPolicy {
+            retroactive: true,
+            expected_policy_version: 0,
+        },
+        Request::RollbackCompoundPolicy,
+    ] {
+        let e = s.handle(&request, &admin()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::FeatureDisabled, "{request:?}: {e:?}");
+        assert!(
+            e.message.starts_with("Windows was not changed."),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.message_tr
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Windows değiştirilmedi.")),
+            "{e:?}"
+        );
+    }
+    let refusals = events_named(&s, "windows_change_refused");
+    assert_eq!(refusals.len(), 2, "{refusals:?}");
+    assert!(refusals.iter().any(|m| m.contains("apply_compound_policy")));
+    assert!(
+        refusals
+            .iter()
+            .any(|m| m.contains("rollback_compound_policy"))
+    );
+    // No record claims that a write started or succeeded.
+    assert!(events_named(&s, "compound_enforcement_mutation_started").is_empty());
+    assert!(events_named(&s, "compound_enforcement_applied").is_empty());
+
+    // A caller without administrator rights is refused as unauthorized,
+    // before the gate is even consulted.
+    let e = s
+        .handle(
+            &Request::ApplyCompoundPolicy {
+                retroactive: true,
+                expected_policy_version: 0,
+            },
+            &who("user", false, false, AccessLevel::Administrator),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unauthorized, "{e:?}");
 }

@@ -1173,12 +1173,20 @@ fn v111_nothing_is_written_while_automatic_application_is_off() {
     let version = deny_brand(&h, &token, "sandisk");
 
     // Apply, rollback and device recovery are all refused, and say why.
+    // The refusal is typed, says why in both languages, and is not the
+    // "service unavailable" code the desktop shows for an unreachable service.
     let e = apply(&h, &token, version).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+    assert_eq!(e.code, ErrorCode::FeatureDisabled, "{e:?}");
     assert!(
         e.message.contains("Automatic application is off"),
         "{}",
         e.message
+    );
+    assert!(
+        e.message_tr
+            .as_deref()
+            .is_some_and(|m| m.contains("Otomatik uygulama kapalı")),
+        "{e:?}"
     );
     let e = h
         .service
@@ -1188,7 +1196,31 @@ fn v111_nothing_is_written_while_automatic_application_is_off() {
             Some(&token),
         )
         .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Unavailable, "{e:?}");
+    assert_eq!(e.code, ErrorCode::FeatureDisabled, "{e:?}");
+
+    // Each refusal is in the audit trail.
+    assert_eq!(events_of(&h, &token, "windows_change_refused"), 2);
+
+    // The plan does not offer what the service would refuse.
+    let ResponseBody::CompoundPolicyPlan(plan) = h
+        .service
+        .handle_with_token(
+            &Request::GetCompoundPolicyPlan,
+            &identity(true),
+            Some(&token),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!plan.can_apply);
+    assert!(
+        plan.blocker_reason
+            .as_ref()
+            .is_some_and(|b| b.en.contains("Automatic application is off")),
+        "{:?}",
+        plan.blocker_reason
+    );
 
     // The backend was never reached and Windows policy is untouched.
     assert_eq!(*h.gpo.apply_calls.lock().unwrap(), 0);

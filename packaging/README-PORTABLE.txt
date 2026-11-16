@@ -14,7 +14,8 @@ IMPORTANT
   those permissions and is not supported.
 - The executables are NOT code-signed. Verify SHA256SUMS.txt.
 - Installing or starting RustWard changes no Windows policy. Automatic
-  application is off until an administrator turns it on in Settings.
+  application is locked in this version; an administrator applies policy by
+  hand in the Group Policy editor and RustWard verifies the result.
 
 Contents
 - RustWard.exe             desktop application

@@ -15,9 +15,9 @@
 >   derlemelerden gelir. 1.1.1 için neyin çalıştırıldığı, neyin
 >   çalıştırılmadığı [docs/TEST-RESULTS-V1.1.md](docs/TEST-RESULTS-V1.1.md)
 >   belgesindedir.
-> - RustWard kurulduktan sonra Windows'ta hiçbir şeyi değiştirmez. Yönetici,
->   hazırlanan ilkeyi ya kendi eliyle uygular ya da otomatik uygulamayı
->   bilerek açar.
+> - RustWard 1.1.1 Windows'ta hiçbir şeyi değiştirmez. Yönetici ilkeyi Grup
+>   İlkesi Düzenleyicisi'nde kendi eliyle uygular; RustWard sonucu Windows'tan
+>   okuyarak doğrular. Otomatik uygulama bu sürümde kilitlidir.
 > - Aygıt kimliği aygıtın kendi bildirimidir; özgünlük kanıtı değildir.
 > - Dosyalar **kod imzalı değildir**.
 
@@ -53,7 +53,7 @@ Ayrıntı: [docs/DEVICE-POLICY.md](docs/DEVICE-POLICY.md),
 | Yol | Windows'u kim değiştirir | Varsayılan |
 |---|---|---|
 | Yönetici eliyle | Yönetici, RustWard'un hazırladığı denetim listesine göre `gpedit.msc` içinde uygular; RustWard sonra doğrular | Evet |
-| Otomatik uygulama | Yöneticinin komutuyla RustWard hizmeti | Kapalı. Ayarlar'dan açılır; bkz. [docs/SECURITY-REVIEW-V1.1.md](docs/SECURITY-REVIEW-V1.1.md) |
+| Otomatik uygulama | Yöneticinin komutuyla RustWard hizmeti | **1.1.1'de kilitli.** Güvenlik bulgusu S-7 açıkken açılamaz; bkz. [docs/SECURITY-REVIEW-V1.1.md](docs/SECURITY-REVIEW-V1.1.md) |
 
 ## Durumlar
 
@@ -86,9 +86,8 @@ ilkesini kaldırmaz; önce geri alın.** Ayrıntı:
 
 ## Geri alma (özet)
 
-1. Otomatik uygulama açıksa: *İzinli cihazlar* → **Windows Kısıtlamasını
-   Kaldır / İlkeyi Geri Al**.
-2. Her zaman geçerli yol: `gpedit.msc` → Bilgisayar Yapılandırması → Yönetim
+1. (1.1.1'de kullanılamaz: otomatik uygulama kilitlidir.)
+2. Geçerli yol: `gpedit.msc` → Bilgisayar Yapılandırması → Yönetim
    Şablonları → Sistem → Aygıt Yükleme → Aygıt Yükleme Kısıtlamaları →
    RustWard kayıtlarını kaldırın ya da ilkeyi "Yapılandırılmadı" yapın →
    `gpupdate /target:computer /force` → aygıtı yeniden takın → RustWard'da

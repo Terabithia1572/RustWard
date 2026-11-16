@@ -831,6 +831,12 @@ export const tr = {
   "access.read_not_tested": "Okuma test edilmedi",
   "access.write_not_tested": "Yazma test edilmedi",
   "dash.startupReconcile": "Açılış mutabakatı",
+  "error.feature_disabled": "Güvenlik kapısı isteği reddetti — Windows değiştirilmedi",
+  "error.internal": "İşlem hizmette başarısız oldu",
+  "error.client": "İstek hizmete iletilemedi",
+  "manufacturers.plan.submitting": "İstek hizmete gönderildi; yanıt bekleniyor…",
+  "manufacturers.plan.notApplied": "Windows'a hiçbir şey uygulanmadı. Bu pencereyi kapatabilirsiniz.",
+  "settings.autoApply.hold": "Bu sürümde kilitli: otomatik uygulama, açık güvenlik bulgusu {finding} çözülene kadar açılamaz. İlkeyi yönetici olarak gpedit.msc ile elle uygulayın; RustWard sonucu Windows'tan okuyarak doğrular.",
 } as const;
 
 export type TKey = keyof typeof tr;

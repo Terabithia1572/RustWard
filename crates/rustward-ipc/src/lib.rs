@@ -104,6 +104,9 @@ pub enum ErrorCode {
     Timeout,
     /// Unexpected server error.
     Internal,
+    /// The request was understood and the caller is authorized, but a
+    /// security gate keeps the feature off. Nothing was changed.
+    FeatureDisabled,
 }
 
 /// An error returned to the client.
@@ -128,6 +131,13 @@ impl IpcError {
             message: message.into(),
             message_tr: None,
         }
+    }
+
+    /// Attach the Turkish rendering.
+    #[must_use]
+    pub fn with_tr(mut self, message_tr: impl Into<String>) -> Self {
+        self.message_tr = Some(message_tr.into());
+        self
     }
 }
 

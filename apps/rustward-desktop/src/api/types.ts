@@ -46,6 +46,8 @@ export interface SettingsView {
   inventory_refresh_seconds: number;
   /** Master switch: RustWard may change Windows policy and devices. Off by default. */
   automatic_application_enabled?: boolean;
+  /** Set by the service: the open security finding that keeps automatic application locked. */
+  automatic_application_hold?: string | null;
   reconcile_on_startup?: boolean;
   session_idle_timeout_minutes?: number;
   notify_on_blocked?: boolean;
@@ -609,6 +611,7 @@ export interface DoneView {
 }
 
 export type ErrorCode =
+  | "feature_disabled"
   | "invalid_request"
   | "unauthorized"
   | "not_found"

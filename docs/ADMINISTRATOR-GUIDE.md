@@ -83,11 +83,18 @@ RustWard changes nothing in Windows in this workflow.
 To undo: return the policy to the baseline in `gpedit.msc`, run `gpupdate`,
 then **Verify rollback**.
 
-## 6. Applying a policy — automatic application (optional)
+## 6. Applying a policy — automatic application (locked in 1.1.1)
 
-Off by default. Turning it on is an administrator action that is recorded
-(`automatic_application_enabled`). Read `SECURITY-REVIEW-V1.1.md` section 4
-before you do. Try it in a VM first.
+**Not available in 1.1.1.** The built-in writer is held back while security
+finding S-7 is open (`SECURITY-REVIEW-V1.1.md` section 4a). The switch in
+*Settings* is shown locked with this reason; a request to turn it on, and
+every request to apply or roll back through RustWard, is refused with a
+message that says so, and the refusal is recorded (`windows_change_refused`,
+`automatic_application_enable_refused`). The *Apply to Windows* button on the
+*Allowed devices* screen is disabled with the same explanation. Use section 5.
+
+The steps below describe the route for a later version in which the finding
+is resolved:
 
 1. *Settings* → **Automatic application** → on → save. A warning explains
    what RustWard may do from then on.
@@ -145,7 +152,8 @@ RustWard does not read from or write to USB devices. To check access:
 | Symptom | Meaning | Action |
 |---|---|---|
 | "Service not connected" | The desktop application cannot reach the service | Check that the service `RustWardService` runs; the status shown is then *unknown*, not *safe* |
-| Policy actions disabled | Not elevated, not signed in as administrator, or automatic application off | The reason is shown beside the control |
+| Policy actions disabled | Not elevated, not signed in as administrator, or automatic application locked or off | The reason is shown beside the control |
+| "Refused by the security gate" | The service refused to change Windows; nothing was changed | Apply by hand (section 5) |
 | *Verification failed* | Windows differs from what was expected | Compare the listed values; roll back if in doubt |
 | *Applied* stays, never verified | Windows holds rules RustWard did not prepare | Somebody changed policy outside RustWard; review in `gpedit.msc` |
 | Startup drift reported | Stored policy and Windows differ, automatic application off | Decide by hand which one is right |

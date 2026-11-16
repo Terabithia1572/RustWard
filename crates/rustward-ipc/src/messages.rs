@@ -91,6 +91,11 @@ pub struct SettingsView {
     /// rollback, device restart). Off by default.
     #[serde(default)]
     pub automatic_application_enabled: bool,
+    /// Set by the service when automatic application cannot be turned on:
+    /// the open security finding that holds the built-in writer back.
+    /// Read-only; ignored in requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_application_hold: Option<String>,
     /// Re-apply the last admin-approved Windows USB GPO policy snapshot at Windows startup.
     #[serde(default = "default_true")]
     pub reconcile_on_startup: bool,
@@ -114,6 +119,7 @@ impl Default for SettingsView {
             audit_retention_days: 365,
             inventory_refresh_seconds: 30,
             automatic_application_enabled: false,
+            automatic_application_hold: None,
             reconcile_on_startup: false,
             session_idle_timeout_minutes: default_idle_timeout_minutes(),
             notify_on_blocked: true,

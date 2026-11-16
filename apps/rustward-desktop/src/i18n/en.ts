@@ -834,4 +834,10 @@ export const en: Record<TKey, string> = {
   "access.read_not_tested": "Read not tested",
   "access.write_not_tested": "Write not tested",
   "dash.startupReconcile": "Startup reconciliation",
+  "error.feature_disabled": "Refused by the security gate — Windows was not changed",
+  "error.internal": "The operation failed in the service",
+  "error.client": "The request could not be delivered to the service",
+  "manufacturers.plan.submitting": "Request sent to the service; waiting for its answer…",
+  "manufacturers.plan.notApplied": "Nothing was applied to Windows. You can close this window.",
+  "settings.autoApply.hold": "Locked in this version: automatic application cannot be turned on until the open security finding {finding} is resolved. Apply the policy by hand in gpedit.msc as an administrator; RustWard verifies the result by reading Windows.",
 };

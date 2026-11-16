@@ -286,7 +286,12 @@ export function ReadinessPage() {
               </Row>
             </dl>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300" data-testid="auto-apply-state">
-              {prot?.automated_apply_available ? t("readiness.autoApplyOn") : t("readiness.autoApplyOff")}
+              {(() => {
+                if (prot?.automated_apply_available) return t("readiness.autoApplyOn");
+                // The service says why it will not change Windows; show its words.
+                const why = prot?.blockers?.find((b) => b.code === "security_hold" || b.code === "automatic_application_off");
+                return why ? (lang === "tr" ? why.tr : why.en) : t("readiness.autoApplyOff");
+              })()}
             </p>
           </Card>
 

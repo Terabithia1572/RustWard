@@ -49,17 +49,18 @@ Compare the result with `SHA256SUMS.txt`.
    RustWard administrator account and store the recovery key somewhere safe.
 
 Installing changes no Windows policy. After installation RustWard only
-observes. Automatic application is off.
+observes and verifies. Automatic application is locked in 1.1.1 and cannot
+be turned on.
 
 ## Upgrade from 1.1.0
 
 Install the 1.1.1 MSI over 1.1.0. Settings, policy and the audit trail are
 kept. Two behaviours change on purpose:
 
-- **Automatic application is off after the upgrade**, even if 1.1.0 applied
-  policy before. Policy that is already in Windows stays there and keeps
-  working; RustWard just stops changing it until an administrator turns the
-  switch on.
+- **Automatic application is off after the upgrade and locked**, even if
+  1.1.0 applied policy before. Policy that is already in Windows stays there
+  and keeps working; RustWard 1.1.1 does not change or remove it. To remove
+  it, use the Group Policy editor (`ROLLBACK-GUIDE.md`, route 2).
 - Startup re-application follows that switch. With the switch off, a
   difference between the stored policy and Windows is reported
   (`startup_policy_drift_detected`), not corrected.

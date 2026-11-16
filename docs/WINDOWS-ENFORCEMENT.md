@@ -49,7 +49,7 @@ Two routes exist. Which one is active is an administrator setting.
 | Route | Who changes Windows | When |
 |---|---|---|
 | **Administrator-guided** (default) | The administrator, in `gpedit.msc`, following the checklist RustWard prepares | Always available. RustWard prepares, then verifies by reading Windows. It changes nothing. |
-| **Automatic application** | RustWard's service, through the Local Group Policy interface (`IGroupPolicyObject`) | Only after an administrator turns on *Settings → Automatic application*. Off by default and off after an upgrade from 1.1.0. |
+| **Automatic application** | RustWard's service, through the Local Group Policy interface (`IGroupPolicyObject`) | **Locked in 1.1.1** while security finding S-7 is open: it cannot be turned on, and the service refuses every such request. |
 
 While automatic application is off, every code path that could write policy,
 restart a device or roll back receives a backend that refuses. This is tested

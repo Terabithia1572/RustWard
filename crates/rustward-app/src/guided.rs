@@ -336,6 +336,56 @@ impl GpoBackend for RefusingGpoBackend {
 
 static REFUSING_GPO_BACKEND: RefusingGpoBackend = RefusingGpoBackend;
 
+/// The built-in Windows writer stays unreachable while this names an open
+/// security finding, whatever the administrator switch says. `S-7`: the
+/// writer also writes policy values directly into the registry and discards
+/// errors of the supported interface on rollback
+/// (`docs/SECURITY-REVIEW-V1.1.md` section 4a). Set to `None` only together
+/// with the fix and its verification on Windows.
+pub const AUTOMATIC_WRITER_SECURITY_HOLD: Option<&str> = Some("S-7");
+
+/// Why a request to change Windows is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteRefusal {
+    /// The built-in writer is held back by an open security finding.
+    SecurityHold,
+    /// The administrator switch is off.
+    AutomaticApplicationOff,
+}
+
+impl WriteRefusal {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::SecurityHold => "security_hold",
+            Self::AutomaticApplicationOff => "automatic_application_off",
+        }
+    }
+
+    pub(crate) fn finding(self) -> Option<&'static str> {
+        match self {
+            Self::SecurityHold => AUTOMATIC_WRITER_SECURITY_HOLD,
+            Self::AutomaticApplicationOff => None,
+        }
+    }
+
+    pub(crate) fn text(self) -> TextTrEn {
+        match self {
+            Self::SecurityHold => {
+                let f = AUTOMATIC_WRITER_SECURITY_HOLD.unwrap_or("-");
+                TextTrEn {
+                    tr: format!(
+                        "Windows değiştirilmedi. Otomatik uygulama bu sürümde güvenlik nedeniyle kilitlidir (açık güvenlik bulgusu {f}); Ayarlar'dan açılamaz. İlkeyi yönetici olarak gpedit.msc ile elle uygulayın; RustWard sonucu Windows'tan okuyarak doğrular (Uygulama Hazırlığı ekranı)."
+                    ),
+                    en: format!(
+                        "Windows was not changed. Automatic application is locked in this version for security reasons (open security finding {f}); it cannot be turned on in Settings. Apply the policy by hand in gpedit.msc as an administrator; RustWard verifies the result by reading Windows (Enforcement readiness screen)."
+                    ),
+                }
+            }
+            Self::AutomaticApplicationOff => automatic_application_off_text(),
+        }
+    }
+}
+
 fn automatic_application_off_text() -> TextTrEn {
     TextTrEn {
         tr: "Otomatik uygulama kapalı: RustWard, bir yönetici Ayarlar'dan açana kadar Windows politikasını veya cihazları değiştirmez. Bu sırada RustWard yalnızca gözlemler, doğrular ve kaydeder; politika değişikliğini yönetici Grup İlkesi Düzenleyicisi (gpedit.msc) ile kendisi yapabilir.".into(),
@@ -522,6 +572,72 @@ impl AppService {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// True when a write would go to the built-in Windows writer (and not
+    /// to a backend injected by a test).
+    pub(crate) fn uses_builtin_writer(&self) -> bool {
+        self.gpo_backend.is_none() && self.is_live_windows()
+    }
+
+    /// The security finding that keeps automatic application locked for
+    /// this service, if any. Shown by the settings screen.
+    pub(crate) fn automatic_application_hold(&self) -> Option<String> {
+        if self.uses_builtin_writer() {
+            AUTOMATIC_WRITER_SECURITY_HOLD.map(str::to_owned)
+        } else {
+            None
+        }
+    }
+
+    /// Why a request to change Windows is refused before anything is
+    /// attempted, or `None` when it may proceed.
+    ///
+    /// Without any writer (a development backend that is not Windows) there
+    /// is nothing to refuse: such a service cannot change Windows at all and
+    /// keeps its simulated behaviour.
+    pub(crate) fn write_refusal(&self) -> Option<WriteRefusal> {
+        if self.gpo_backend.is_none() && !self.is_live_windows() {
+            return None;
+        }
+        if self.uses_builtin_writer() && AUTOMATIC_WRITER_SECURITY_HOLD.is_some() {
+            Some(WriteRefusal::SecurityHold)
+        } else if !self.automatic_application_on() {
+            Some(WriteRefusal::AutomaticApplicationOff)
+        } else {
+            None
+        }
+    }
+
+    /// Refuse a request to change Windows while a gate is closed: record the
+    /// refusal and return a typed error in both languages. Nothing else
+    /// happens. Call after the administrator check and before any work.
+    pub(crate) fn refuse_windows_change(
+        &self,
+        operation: &str,
+        identity: &ClientIdentity,
+    ) -> Result<(), IpcError> {
+        let Some(refusal) = self.write_refusal() else {
+            return Ok(());
+        };
+        let text = refusal.text();
+        {
+            let mut g = self.lock()?;
+            self.session_event(
+                &mut g,
+                Severity::Warning,
+                "windows_change_refused",
+                format!("{operation} refused: {}", text.en),
+                serde_json::json!({
+                    "operation": operation,
+                    "reason": refusal.code(),
+                    "security_finding": refusal.finding(),
+                    "actor": identity.actor(),
+                    "windows_changed": false,
+                }),
+            )?;
+        }
+        Err(IpcError::new(ErrorCode::FeatureDisabled, text.en).with_tr(text.tr))
+    }
+
     /// The only way to obtain a backend that can change Windows. While
     /// automatic application is off it returns a backend that refuses
     /// everything, so every caller fails closed.
@@ -534,7 +650,7 @@ impl AppService {
             None
         };
         match candidate {
-            Some(_) if !self.automatic_application_on() => Some(&REFUSING_GPO_BACKEND),
+            Some(_) if self.write_refusal().is_some() => Some(&REFUSING_GPO_BACKEND),
             other => other,
         }
     }
@@ -574,8 +690,8 @@ impl AppService {
         let Some(backend) = self.effective_gpo_backend() else {
             return Err(blocker());
         };
-        if !self.automatic_application_on() {
-            return Err(automatic_application_off_text());
+        if let Some(refusal) = self.write_refusal() {
+            return Err(refusal.text());
         }
         if let Err(e) = backend.check_capability() {
             return Err(TextTrEn {
@@ -1053,6 +1169,7 @@ impl AppService {
                 "administrator privileges required to apply device block",
             ));
         }
+        self.refuse_windows_change("apply_device_block", identity)?;
 
         // Additive device override workflow
         if let Some(dk) = device_key {
@@ -1284,6 +1401,7 @@ impl AppService {
                 "administrator privileges required to restore device policy",
             ));
         }
+        self.refuse_windows_change("restore_device_policy", identity)?;
 
         // Targeted device unblock
         if let Some(dk) = device_key {
@@ -1516,7 +1634,19 @@ impl AppService {
         let g = self.lock()?;
         let v = Self::validated(&g.store)?;
         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-        let plan = Self::compound_plan(&g.store, &v, &snap.devices, snapshot_ref, true);
+        let mut plan = Self::compound_plan(&g.store, &v, &snap.devices, snapshot_ref, true);
+        drop(g);
+        // The plan must not offer an action the service will refuse.
+        if let Some(refusal) = self.write_refusal() {
+            plan.can_apply = false;
+            if plan.blocker_reason.is_none() {
+                let text = refusal.text();
+                plan.blocker_reason = Some(rustward_enforcement::compound_policy::LocalizedText {
+                    tr: text.tr,
+                    en: text.en,
+                });
+            }
+        }
         Ok(plan)
     }
 
@@ -1534,6 +1664,7 @@ impl AppService {
                 "administrator privileges required to apply compound Windows Group Policy",
             ));
         }
+        self.refuse_windows_change("apply_compound_policy", identity)?;
 
         let _ = self.refresh_inventory();
         let plan = self.get_compound_policy_plan()?;
@@ -1795,6 +1926,7 @@ impl AppService {
                 "administrator privileges required to recover device",
             ));
         }
+        self.refuse_windows_change("recover_device", identity)?;
 
         let instance_id = {
             let g = self.lock()?;
@@ -1853,6 +1985,7 @@ impl AppService {
                 "administrator privileges required to roll back Windows Group Policy",
             ));
         }
+        self.refuse_windows_change("rollback_compound_policy", identity)?;
 
         let actor_name = actor_override
             .map(str::to_owned)
@@ -2147,7 +2280,7 @@ impl AppService {
             return Ok("already_in_sync".into());
         }
 
-        if !self.automatic_application_on() {
+        if !self.automatic_application_on() || self.write_refusal().is_some() {
             // Detect and record the difference; never write unattended.
             let mut g = self.lock()?;
             g.startup_reconcile_status = Some("drift_detected".into());
@@ -2587,9 +2720,11 @@ impl AppService {
 
         // Every reason the system is not in a verified protection state.
         let mut blockers = Vec::new();
-        if self.is_live_windows() && !self.automatic_application_on() {
-            let t = automatic_application_off_text();
-            blockers.push(blocker("automatic_application_off", "action", t.tr, t.en));
+        if self.is_live_windows()
+            && let Some(refusal) = self.write_refusal()
+        {
+            let t = refusal.text();
+            blockers.push(blocker(refusal.code(), "action", t.tr, t.en));
         }
         if !self.is_live_windows() {
             blockers.push(blocker(

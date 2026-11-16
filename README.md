@@ -14,9 +14,9 @@ Device Installation Restrictions.**
 > - Windows evidence exists from one Windows 10 Pro 22H2 virtual machine and
 >   for earlier builds. What has and has not been run for 1.1.1 is listed in
 >   [docs/TEST-RESULTS-V1.1.md](docs/TEST-RESULTS-V1.1.md).
-> - RustWard changes nothing in Windows after installation. An administrator
->   either applies the prepared policy by hand, or turns on automatic
->   application knowingly.
+> - RustWard 1.1.1 changes nothing in Windows. An administrator applies the
+>   policy by hand in the Group Policy editor; RustWard verifies the result by
+>   reading Windows. Automatic application is locked in this version.
 > - Device identity is self-reported by the device and is never proof of
 >   authenticity.
 > - Binaries are **not code-signed**.
@@ -53,7 +53,7 @@ Details: [docs/DEVICE-POLICY.md](docs/DEVICE-POLICY.md),
 | Route | Who changes Windows | Default |
 |---|---|---|
 | Administrator-guided | The administrator in `gpedit.msc`, from the checklist RustWard prepares; RustWard then verifies | Yes |
-| Automatic application | RustWard's service, on an administrator's command | Off. Must be turned on in Settings; see [docs/SECURITY-REVIEW-V1.1.md](docs/SECURITY-REVIEW-V1.1.md) |
+| Automatic application | RustWard's service, on an administrator's command | **Locked in 1.1.1.** It cannot be turned on while security finding S-7 is open; see [docs/SECURITY-REVIEW-V1.1.md](docs/SECURITY-REVIEW-V1.1.md) |
 
 ## Architecture
 

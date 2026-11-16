@@ -572,7 +572,7 @@ export function SettingsPage({ settings, onSaved }: { settings: SettingsView | n
             <div className="flex items-start gap-3">
               <Toggle
                 checked={draft.automatic_application_enabled ?? false}
-                disabled={readOnly}
+                disabled={readOnly || Boolean(current?.automatic_application_hold)}
                 onChange={(v) =>
                   setDraft({
                     ...draft,
@@ -587,6 +587,14 @@ export function SettingsPage({ settings, onSaved }: { settings: SettingsView | n
                 <p className="text-xs text-slate-600 dark:text-slate-300">{t("settings.autoApply.hint")}</p>
               </div>
             </div>
+            {current?.automatic_application_hold && (
+              <p
+                className="rounded-md border border-slate-300 bg-slate-50 p-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                data-testid="auto-apply-hold"
+              >
+                {t("settings.autoApply.hold", { finding: current.automatic_application_hold })}
+              </p>
+            )}
             {(draft.automatic_application_enabled ?? false) && !(current?.automatic_application_enabled ?? false) && (
               <p
                 className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"

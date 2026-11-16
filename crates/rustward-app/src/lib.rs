@@ -20,7 +20,7 @@ mod observation;
 mod policy_source;
 mod v11;
 
-pub use guided::GpoBackend;
+pub use guided::{AUTOMATIC_WRITER_SECURITY_HOLD, GpoBackend};
 pub(crate) use rustward_enforcement::NOT_VALIDATED_BANNER_TR;
 
 use std::collections::{HashMap, HashSet};
@@ -532,6 +532,7 @@ fn settings_view(s: &AppSettings) -> SettingsView {
         audit_retention_days: s.audit_retention_days,
         inventory_refresh_seconds: s.inventory_refresh_seconds,
         automatic_application_enabled: s.automatic_application_enabled,
+        automatic_application_hold: None,
         reconcile_on_startup: s.reconcile_on_startup,
         session_idle_timeout_minutes: s.session_idle_timeout_minutes,
         notify_on_blocked: s.notify_on_blocked,
@@ -2757,9 +2758,10 @@ impl AppService {
             }
             Request::GetSettings => {
                 let g = self.lock()?;
-                Ok(ResponseBody::Settings(settings_view(
-                    &g.store.settings().map_err(storage_err)?,
-                )))
+                let mut view = settings_view(&g.store.settings().map_err(storage_err)?);
+                drop(g);
+                view.automatic_application_hold = self.automatic_application_hold();
+                Ok(ResponseBody::Settings(view))
             }
             Request::RunSimulation => {
                 let g = self.lock()?;
@@ -2869,6 +2871,37 @@ impl AppService {
             ),
             Request::UpdateSettings { settings } => {
                 let s = settings_from(settings)?;
+                // The built-in writer is held back by an open security
+                // finding: the switch cannot be turned on for it. The
+                // attempt is recorded and nothing is saved.
+                if s.automatic_application_enabled
+                    && self.uses_builtin_writer()
+                    && guided::AUTOMATIC_WRITER_SECURITY_HOLD.is_some()
+                {
+                    let text = guided::WriteRefusal::SecurityHold.text();
+                    let mut g = self.lock()?;
+                    g.store
+                        .append_event(&NewEvent {
+                            severity: Severity::Warning,
+                            kind: "automatic_application_enable_refused".into(),
+                            device_key: None,
+                            message: format!(
+                                "enabling automatic application was refused ({effective_actor}): {}",
+                                text.en
+                            ),
+                            simulated: false,
+                            enforcement_state: self.enforcement_state_code().into(),
+                            policy_version: None,
+                            details: serde_json::json!({
+                                "actor": identity.actor(),
+                                "actor_username": effective_actor,
+                                "reason": "security_hold",
+                                "security_finding": guided::AUTOMATIC_WRITER_SECURITY_HOLD,
+                            }),
+                        })
+                        .map_err(storage_err)?;
+                    return Err(IpcError::new(ErrorCode::FeatureDisabled, text.en).with_tr(text.tr));
+                }
                 let mut g = self.lock()?;
                 let before = g
                     .store
@@ -2911,7 +2944,10 @@ impl AppService {
                 }
                 self.automatic_application
                     .store(s.automatic_application_enabled, Ordering::SeqCst);
-                Ok(ResponseBody::Settings(settings_view(&s)))
+                drop(g);
+                let mut view = settings_view(&s);
+                view.automatic_application_hold = self.automatic_application_hold();
+                Ok(ResponseBody::Settings(view))
             }
             Request::ExportEvents { query, format } => {
                 let mut g = self.lock()?;

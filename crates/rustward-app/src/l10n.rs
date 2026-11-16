@@ -888,6 +888,10 @@ pub fn error(e: &IpcError, names: Names<'_>) -> Option<String> {
         ErrorCode::VersionMismatch => Some(technical("Uygulama ve hizmet sürümleri uyumsuz.", m)),
         ErrorCode::NotSupported => Some(technical("Bu işlem desteklenmiyor.", m)),
         ErrorCode::Timeout => Some(technical("Zaman aşımı.", m)),
+        ErrorCode::FeatureDisabled => Some(technical(
+            "Güvenlik kapısı isteği reddetti; Windows değiştirilmedi.",
+            m,
+        )),
     }
 }
 

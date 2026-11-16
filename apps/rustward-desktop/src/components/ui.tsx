@@ -230,6 +230,9 @@ const errorKeys: Record<string, TKey> = {
   version_mismatch: "error.version_mismatch",
   not_supported: "error.not_supported",
   timeout: "error.timeout",
+  feature_disabled: "error.feature_disabled",
+  internal: "error.internal",
+  client: "error.client",
 };
 
 export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {

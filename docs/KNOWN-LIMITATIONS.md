@@ -30,7 +30,7 @@ Applies to RustWard 1.1.1. The list for earlier versions is in Git history
 
 | ID | Limitation |
 |---|---|
-| K-14 | Off by default and not approved for default use (`SECURITY-REVIEW-V1.1.md`). |
+| K-14 | **Locked in 1.1.1.** The built-in writer cannot be enabled while security finding S-7 is open; RustWard 1.1.1 cannot apply or roll back Windows policy itself. The administrator does both by hand (`SECURITY-REVIEW-V1.1.md` §4a, §4b). |
 | K-15 | The writer also writes policy values directly into the registry in addition to the Group Policy interface (finding S-7). Open. |
 | K-16 | Requires the service to run as LocalSystem. |
 
@@ -44,7 +44,7 @@ Applies to RustWard 1.1.1. The list for earlier versions is in Git history
 | K-20 | Reproducible builds (same source, same bytes) are not verified. |
 | K-21 | Building the MSI needs internet on the build machine once (WebView2 offline installer, WiX). The installed product needs none. |
 | K-22 | No update mechanism. |
-| K-23 | The application must be started elevated for policy actions; there is no in-app elevation prompt. |
+| K-23 | The application must be started elevated for administrator actions; there is no in-app elevation (UAC) prompt and no elevation helper. |
 | K-24 | Documentation is in English; the README and an administrator summary exist in Turkish. The user interface is complete in both languages. |
 | K-25 | The audit trail is tamper-evident, not tamper-proof against an administrator. |
 | K-26 | Windows 10 is out of mainstream support since October 2025. |

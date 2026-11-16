@@ -315,7 +315,10 @@ function WindowsPolicyPlanSection({
             icon={<ShieldAlert className="size-4" aria-hidden />}
             disabled={readOnly || action.busy || (plan ? !plan.can_apply : false)}
             busy={action.busy}
-            onClick={() => setConfirmOpen(true)}
+            onClick={() => {
+              action.setError(null);
+              setConfirmOpen(true);
+            }}
           >
             {t("manufacturers.plan.applyCompound")}
           </Button>
@@ -468,7 +471,9 @@ function WindowsPolicyPlanSection({
           </div>
         )}
 
-        {action.error && <ErrorNotice error={action.error} />}
+        {/* While the dialog is open the result is shown inside it: a notice
+            here would sit behind the modal layer where nobody can see it. */}
+        {!confirmOpen && action.error && <ErrorNotice error={action.error} />}
 
         {/* Administrator Confirmation Dialog */}
         {confirmOpen && (
@@ -482,6 +487,7 @@ function WindowsPolicyPlanSection({
                 <Button
                   variant="danger"
                   busy={action.busy}
+                  disabled={action.busy}
                   onClick={() => void handleApply()}
                 >
                   {t("manufacturers.plan.confirmButton")}
@@ -490,6 +496,18 @@ function WindowsPolicyPlanSection({
             }
           >
             <div className="space-y-3 text-sm">
+              {/* Every click ends in a visible result, in the dialog itself. */}
+              {action.busy && (
+                <p role="status" data-testid="apply-submitting" className="rounded-md border border-sky-300 bg-sky-50 p-2 text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100">
+                  {t("manufacturers.plan.submitting")}
+                </p>
+              )}
+              {!action.busy && action.error && (
+                <div data-testid="apply-result-error" className="space-y-2">
+                  <ErrorNotice error={action.error} />
+                  <p className="text-xs text-slate-700 dark:text-slate-300">{t("manufacturers.plan.notApplied")}</p>
+                </div>
+              )}
               <p className="font-medium text-slate-800 dark:text-slate-200">
                 {t("manufacturers.plan.confirmBody")}
               </p>
