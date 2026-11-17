@@ -244,4 +244,32 @@ describe("administrator approval button", () => {
     expect(master).toBeDisabled();
     expect(master).toHaveAttribute("aria-checked", "false");
   });
+
+  it("settings: a switch stored on by an earlier build can be turned off and saved while the hold is in force", async () => {
+    const { user, state } = setup({
+      page: "settings",
+      init: {
+        settings: {
+          theme: "light",
+          language: "tr",
+          notifications_enabled: true,
+          audit_retention_days: 365,
+          inventory_refresh_seconds: 30,
+          automatic_application_enabled: true,
+          automatic_application_hold: "S-7",
+        },
+      },
+    });
+    const card = await screen.findByTestId("auto-apply-settings");
+    const master = within(card).getAllByRole("switch")[0]!;
+    // Turning it off is allowed: it can only make RustWard do less.
+    expect(master).toBeEnabled();
+    expect(master).toHaveAttribute("aria-checked", "true");
+    await user.click(master);
+    expect(master).toHaveAttribute("aria-checked", "false");
+    // Once off, the hold keeps it from being turned on again.
+    expect(master).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(state.settings.automatic_application_enabled).toBe(false));
+  });
 });

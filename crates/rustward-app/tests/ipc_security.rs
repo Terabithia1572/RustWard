@@ -784,6 +784,87 @@ fn v111_the_builtin_writer_cannot_be_enabled_while_the_security_finding_is_open(
 }
 
 #[test]
+fn v111_a_switch_stored_on_by_an_earlier_build_never_blocks_saving_settings() {
+    // The 1.1.1 build from e131993 let an administrator turn the switch on.
+    // After an upgrade the stored value is still true while the hold is in
+    // force. Saving any other setting must keep working, turning the switch
+    // off must work, and none of it may reach Windows.
+    let dir = TempDir::new("hold-stored-on");
+    {
+        let mut store = Store::open(
+            &dir.0.join("rustward.db"),
+            Arc::new(ManualClock::new(1_793_836_800_000)),
+        )
+        .unwrap();
+        let mut st = store.settings().unwrap();
+        st.automatic_application_enabled = true;
+        store.save_settings(&st, "test-seed").unwrap();
+    }
+    let s = service(&dir, Arc::new(ManualClock::new(1_793_836_800_000)));
+    let ResponseBody::Settings(view) = s.handle(&Request::GetSettings, &admin()).unwrap() else {
+        panic!()
+    };
+    assert!(
+        view.automatic_application_enabled,
+        "precondition: stored on"
+    );
+    assert_eq!(view.automatic_application_hold.as_deref(), Some("S-7"));
+
+    // An unrelated change, sent with the switch as it is stored.
+    let changed = SettingsView {
+        audit_retention_days: view.audit_retention_days + 1,
+        ..view.clone()
+    };
+    let ResponseBody::Settings(after) = s
+        .handle(&Request::UpdateSettings { settings: changed }, &admin())
+        .unwrap_or_else(|e| panic!("saving an unrelated setting was refused: {e:?}"))
+    else {
+        panic!()
+    };
+    assert_eq!(after.audit_retention_days, view.audit_retention_days + 1);
+    assert!(events_named(&s, "automatic_application_enable_refused").is_empty());
+    assert!(events_named(&s, "automatic_application_enabled").is_empty());
+
+    // The hold still refuses every change to Windows.
+    let e = s
+        .handle(&Request::RollbackCompoundPolicy, &admin())
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::FeatureDisabled, "{e:?}");
+
+    // Turning the switch off is accepted and recorded.
+    let ResponseBody::Settings(off) = s
+        .handle(
+            &Request::UpdateSettings {
+                settings: SettingsView {
+                    automatic_application_enabled: false,
+                    ..after.clone()
+                },
+            },
+            &admin(),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!off.automatic_application_enabled);
+    assert_eq!(events_named(&s, "automatic_application_disabled").len(), 1);
+
+    // And from off it cannot be turned on again while the hold is in force.
+    let e = s
+        .handle(
+            &Request::UpdateSettings {
+                settings: SettingsView {
+                    automatic_application_enabled: true,
+                    ..off
+                },
+            },
+            &admin(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::FeatureDisabled, "{e:?}");
+}
+
+#[test]
 fn v111_a_request_to_change_windows_ends_in_a_typed_audited_refusal() {
     let dir = TempDir::new("hold-apply");
     let s = service(&dir, Arc::new(ManualClock::new(1_793_836_800_000)));

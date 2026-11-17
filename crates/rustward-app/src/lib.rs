@@ -2871,10 +2871,23 @@ impl AppService {
             ),
             Request::UpdateSettings { settings } => {
                 let s = settings_from(settings)?;
+                // What is stored now. Only a change from off to on is an
+                // attempt to enable; a value that is already stored (for
+                // example by an earlier build) is kept, so that unrelated
+                // settings can still be saved. The hold refuses every change
+                // to Windows whatever this value says.
+                let stored_on = {
+                    let g = self.lock()?;
+                    g.store
+                        .settings()
+                        .map(|p| p.automatic_application_enabled)
+                        .unwrap_or(false)
+                };
                 // The built-in writer is held back by an open security
                 // finding: the switch cannot be turned on for it. The
                 // attempt is recorded and nothing is saved.
                 if s.automatic_application_enabled
+                    && !stored_on
                     && self.uses_builtin_writer()
                     && guided::AUTOMATIC_WRITER_SECURITY_HOLD.is_some()
                 {

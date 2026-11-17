@@ -572,7 +572,12 @@ export function SettingsPage({ settings, onSaved }: { settings: SettingsView | n
             <div className="flex items-start gap-3">
               <Toggle
                 checked={draft.automatic_application_enabled ?? false}
-                disabled={readOnly || Boolean(current?.automatic_application_hold)}
+                // While a security hold is in force the switch can only be
+                // turned off (a value stored by an earlier build), never on.
+                disabled={
+                  readOnly ||
+                  (Boolean(current?.automatic_application_hold) && !(draft.automatic_application_enabled ?? false))
+                }
                 onChange={(v) =>
                   setDraft({
                     ...draft,

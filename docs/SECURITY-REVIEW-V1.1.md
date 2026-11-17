@@ -171,7 +171,7 @@ While S-7 is open the built-in Windows writer cannot be reached:
 | Point | Behaviour in 1.1.1 |
 |---|---|
 | Constant | `AUTOMATIC_WRITER_SECURITY_HOLD = Some("S-7")` in `rustward-app/src/guided.rs` |
-| Settings switch | The service refuses to turn it on (`feature_disabled`), records `automatic_application_enable_refused`, saves nothing. The screen shows the switch locked with the reason |
+| Settings switch | The service refuses to turn it on — a change from off to on (`feature_disabled`), records `automatic_application_enable_refused`, saves nothing. A value stored on by an earlier build is kept on save and can be turned off; the hold refuses Windows changes whatever it says. The screen lets the switch be turned off, never on, and shows the reason |
 | Apply, block one device, roll back, recover a device | Refused before any work, with the typed code `feature_disabled`, a message in Turkish and English, and the record `windows_change_refused` |
 | Plan view | `can_apply = false` with the reason, so the button is disabled and explained |
 | Startup re-application | Reports drift only |

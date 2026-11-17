@@ -126,9 +126,32 @@ service's refusal logic. They do not prove anything about Windows.**
 | Gate off: typed code, Turkish and English text, two audit records, plan not applicable, backend never called | `v11_enterprise.rs::v111_nothing_is_written_while_automatic_application_is_off` |
 | Built-in writer: switch cannot be enabled; refusal audited; nothing saved | `ipc_security.rs::v111_the_builtin_writer_cannot_be_enabled_while_the_security_finding_is_open` |
 | Built-in writer: apply and rollback refused, audited, no "started" or "applied" record; non-administrator → `unauthorized` | `ipc_security.rs::v111_a_request_to_change_windows_ends_in_a_typed_audited_refusal` |
+| Switch stored on by an earlier build: unrelated settings still save; switch can be turned off; not on again; Windows changes still refused | `ipc_security.rs::v111_a_switch_stored_on_by_an_earlier_build_never_blocks_saving_settings`, `adminApply.test.tsx` (settings, stored on) |
 | Existing: enabling with a test double, write failure, read-back mismatch, rollback failure | `v11_enterprise.rs` (unchanged, pass) |
 
 Not tested, because it does not exist: UAC prompt, UAC cancellation.
+
+## 6a. Follow-up defect found while verifying this fix (2026-11-17)
+
+The first version of this fix (`d834ae9`) introduced a regression for one
+upgrade path. The 1.1.1 build from `e131993` still allowed an administrator
+to turn automatic application on. After an upgrade to a build with the
+security hold, the stored value stays `true`, and:
+
+- the service refused **every** settings save, because each save carries the
+  stored `true` and the check did not distinguish "keep" from "turn on";
+- the settings screen locked the switch whenever the hold was present, so it
+  could not be turned off either.
+
+Result: language, retention and session settings could no longer be saved.
+Windows was never at risk — the hold refuses every Windows change whatever
+the switch says.
+
+Fix: the service refuses only a change from off to on
+(`crates/rustward-app/src/lib.rs`, `Request::UpdateSettings`); the screen
+lets the switch be turned off but not on while the hold is in force
+(`apps/rustward-desktop/src/pages/Settings.tsx`). Both were proven failing
+by a test before the change and passing after.
 
 ## 7. Remaining blockers
 
