@@ -159,8 +159,9 @@ by a test before the change and passing after.
    fix the button is disabled and says so. One-click application is
    **BLOCKED** until S-7 is resolved and a writer design is reviewed and
    verified on Windows (`SECURITY-REVIEW-V1.1.md` §4a, §4b).
-2. The fix is not in the files built from `e131993`. A rebuild is required
-   and is recorded in `V1.1-COMPLETION-REPORT.md`.
+2. Rebuilt on 2026-11-18 from `cd681c9`, which contains this fix and the
+   follow-up of §6a (`TEST-RESULTS-V1.1.md` §1.4). The `e131993` files are
+   superseded.
 3. Nothing in this fix has been seen on Windows.
 
 ## 8. Working user interface is not Windows enforcement

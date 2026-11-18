@@ -1,10 +1,10 @@
 # Test results — RustWard 1.1.1
 
-**Date:** 2026-11-16 (first issued 2026-11-15). **Source:** branch `release/v1.1.x-completion`.
-The release files were built from commit `e131993` (section 1.4). The
+**Date:** 2026-11-18 (first issued 2026-11-15). **Source:** branch `release/v1.1.x-completion`.
+The release files were built from commit `cd681c9` (section 1.4). The
 automated checks were run on that commit: 18 of 18 gates. The Windows-target
-check ran on `24d5914`, whose Rust and application sources are identical
-(same tree hashes).
+check last ran on `24d5914`; the Rust sources have changed since (the
+approval-button fix), so it must be repeated before a tag.
 
 Every row names where it ran: **Linux** (container, no Windows), **Windows
 host** (the build machine, build only — never used for policy tests),
@@ -34,10 +34,10 @@ The build succeeded; the installer was inspected but not installed.
 | `cargo fmt --check` | PASS |
 | `cargo clippy` default features, `-D warnings` | PASS |
 | `cargo clippy` all features, `-D warnings` | PASS |
-| `cargo test` workspace, all features | PASS — 423 passed, 0 failed, 0 ignored |
+| `cargo test` workspace, all features | PASS — 426 passed, 0 failed, 0 ignored |
 | `cargo test` ui-bridge, release profile | PASS — 3 passed |
 | TypeScript check | PASS |
-| Vitest (user interface, against a fake backend) | PASS — 108 passed |
+| Vitest (user interface, against a fake backend) | PASS — 131 passed |
 | Production frontend build | PASS |
 | Offline assets (no remote origin in the bundle) | PASS |
 | Real-backend harness build | PASS |
@@ -45,7 +45,7 @@ The build succeeded; the installer was inspected but not installed.
 | Vitest integration (user interface ↔ real service code ↔ SQLite) | PASS — 16 passed, 1 skipped (section 3) |
 | Tauri shell: fmt | PASS |
 | Tauri shell: clippy | PASS |
-| Tauri shell: tests | PASS — 5 passed |
+| Tauri shell: tests | PASS — 6 passed |
 | `cargo deny`, workspace, Windows target | PASS |
 | `cargo deny`, Tauri shell, Windows target | PASS |
 | PowerShell scripts parse (not executed) | PASS |
@@ -75,44 +75,45 @@ works.
 
 ### 1.4 Native build and packaging — Windows host
 
-**Release source commit: `e131993b0d06096590a312b65efa9e6e0d5c920b`**, source
-tree clean (recorded by the build). Build log `build-logs\20261116-220655`,
+**Release source commit: `cd681c972fa05e7e77f7830407092b61980e0af5`**, source
+tree clean (recorded by the build). Build log `build-logs\20261118-214114`,
 rustc 1.92.0, MSVC 14.51, Node.js 24.17.0, build host Windows 11 Pro 23H2.
 Exit code 0. Every step passed: frontend install, release build, offline
 asset check, preview build, service / inventory / notifier build, MSI
-bundle.
+bundle. This build contains the fix for the administrator approval button
+(`BUG-ADMIN-APPROVAL-BUTTON-1.1.1.md`).
 
 | File | Size (bytes) | SHA-256 | Source commit |
 |---|---|---|---|
-| `RustWard-v1.1.1-x64-Setup.msi` | 220,647,424 | `3b044c3af2605735655a22cdcfab352a84c98ef617c90d9da75d6541042c7f60` | `e131993` |
-| `RustWard-v1.1.1-Portable.zip` | 5,189,661 | `accc5a487498def1e01ef4b7d2f5d32f0d7d552c46b585112f76e8be59b61385` | `e131993` |
-| `RustWard-v1.1.1.exe` | 4,574,208 | `eca40d5a88ab9c9a0a214f266b66c35238326f0066dbea9c08c9c2d6563d0941` | `e131993` |
+| `RustWard-v1.1.1-x64-Setup.msi` | 220,651,520 | `3bdf6a75f7b24fcd25f367d01fe40c4d1ab2641be3fe5b88d66ba2779f4e309d` | `cd681c9` |
+| `RustWard-v1.1.1-Portable.zip` | 5,195,577 | `dff244e4291eb0efa4f65a993a6fa9c2684d9d185f5931ea4ebcc23be8c9cb3d` | `cd681c9` |
+| `RustWard-v1.1.1.exe` | 4,576,256 | `98903bcd50b0b5a275464d0e153bc1b532f8226ec2d2df7a17d69a92b9180e6e` | `cd681c9` |
 
 Verification of the packaged files, from a second environment (Linux):
 
 | Check | Result |
 |---|---|
 | `sha256sum -c SHA256SUMS.txt` | 3 of 3 OK |
-| `BUILD-INFO.txt`: commit `e131993`, source tree `clean`, no local folder path | Confirmed (also for the copy inside the ZIP) |
-| Portable ZIP unpacked: 17 files | Each one compared: 4 executables and the launcher equal the build outputs byte for byte; 11 documents and templates equal the files at commit `e131993`; `BUILD-INFO.txt` is the same record, written before the MSI lines were added |
+| `BUILD-INFO.txt`: commit `cd681c9`, source tree `clean`, no local folder path | Confirmed |
+| Portable ZIP unpacked: 17 files | All 17 equal their source: executables and launcher byte for byte with the build outputs; documents and templates with the files at `cd681c9`; `BUILD-INFO.txt` is the same record, written before the MSI lines were added |
 | ZIP entry names | Forward slashes; unpacks without warnings |
-| MSI unpacked with `msiextract` | `rustward-service.exe` `5314957fe6f6…f62ce` and `rustward-notifier.exe` `773edf8d7185…b2bb` equal the build outputs byte for byte |
-| Application inside the MSI (`rustward-desktop.exe`, `3a2befe8b441…f8da`) against the standalone `RustWard-v1.1.1.exe` | Same size; **27 bytes differ**, in four places: the link timestamp (twice), the debug identifier, and Tauri's bundle-type marker (`UNK` in the standalone file, `MSI` in the installed one). The installer builds the application a second time from the same commit. No code or data difference |
-| MSI tables | Product version 1.1.1, per-machine; service `RustWardService`, LocalSystem, automatic start; data-folder permissions `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`; upgrade from lower versions allowed, downgrade refused |
-| Commit embedded in `rustward-service.exe` | `e131993…` present; the previous build's commit absent |
+| MSI unpacked with `msiextract` | `rustward-service.exe` `45b2d0a27ab9…9549` and `rustward-notifier.exe` `359abd102b3b…a6d0` equal the build outputs byte for byte |
+| Application inside the MSI (`rustward-desktop.exe`, `974fb07fda5d…6265`) | A second build of the same commit made by the installer step. For the previous build this was shown to differ from the standalone EXE only in link time, debug identifier and bundle-type marker; **not compared byte by byte for this build** |
+| MSI tables | Product version 1.1.1; service `RustWardService`, LocalSystem; data-folder permissions `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` |
+| Commit embedded in `rustward-service.exe` | `cd681c9…` present |
 
-Reproducibility, as far as two builds a day apart show it:
-`rustward-notifier.exe` and `rustward-inventory.exe` came out byte-identical.
-The service and the application differ, by design, in the embedded commit
-and time. Full reproducibility is not claimed.
+Reproducibility, as far as three builds show it: `rustward-inventory.exe`
+(`fe214b3d…`) came out byte-identical in all three; its sources did not
+change. `rustward-notifier.exe` changed with the change to `rustward-ipc`
+it depends on. The service and the application differ, by design, in the
+embedded commit and time. Full reproducibility is not claimed.
 
-**Superseded build.** A first build from commit `24d5914` (2026-11-15) is
-kept in `dist\v1.1.1-superseded-24d5914\` and is **not** a release
-candidate. Its program sources were identical to `e131993` (same tree
-hashes for `crates`, `apps`, `packaging`, `config`, `Cargo.lock`), but it
-carried the older commit in its label, its `BUILD-INFO.txt` contained the
-build machine's folder path, and its ZIP used backslash entry names. Its
-checksums (`bf0bc432…`, `9c6473f0…`, `07f4378f…`) must not be used.
+**Superseded builds — not release candidates, checksums must not be used:**
+
+| Folder | Built from | Why superseded |
+|---|---|---|
+| `dist\v1.1.1-superseded-e131993\` | `e131993` (2026-11-16) | Does not contain the approval-button fix: the button gave no visible result when the service refused (MSI `3b044c3a…`, ZIP `accc5a48…`, EXE `eca40d5a…`) |
+| `dist\v1.1.1-superseded-24d5914\` | `24d5914` (2026-11-15) | Labelled with a non-final commit; local folder path in `BUILD-INFO.txt`; backslash ZIP entries (MSI `bf0bc432…`, ZIP `9c6473f0…`, EXE `07f4378f…`) |
 
 Not signed. Not an EXE installer.
 
@@ -174,7 +175,7 @@ None in the executed set.
 
 ## 4a. Windows validation matrix — status on 2026-11-16
 
-Files under test: build `e131993`. **No test in this matrix has been run.**
+Files under test: build `cd681c9`. **No test in this matrix has been run.**
 
 | Test | Status | Reason / next step |
 |---|---|---|
@@ -190,6 +191,7 @@ Files under test: build `e131993`. **No test in this matrix has been run.**
 | USB printer compatibility | BLOCKED | No USB printer available to the test |
 | Read/write access verification | NOT RUN | By hand, on a dedicated test stick, after the regression and after rollback |
 | Dashboard evidence and lifecycle accuracy | NOT RUN | On Windows. (Automated tests pass; not this test.) |
+| Administrator approval button: visible, truthful result on Windows | NOT RUN | The fix is proven by automated tests against mocks only (`BUG-ADMIN-APPROVAL-BUTTON-1.1.1.md` §6) |
 
 ## 5. Requires the Windows VM — not executed for 1.1.1
 
