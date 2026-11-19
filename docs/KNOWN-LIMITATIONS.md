@@ -1,5 +1,7 @@
 # Known limitations
 
+> **1.1.2-test:** RustWard can now apply and roll back this policy itself from the policy plan, through a confirmed, transactional Group Policy operation. Statements below that the writer is locked or that policy must be applied in `gpedit.msc` describe 1.1.1. See `V1.1.2-TEST-BUILD.md`.
+
 Applies to RustWard 1.1.1. The list for earlier versions is in Git history
 (`git show v1.1.0:docs/KNOWN-LIMITATIONS.md`).
 
@@ -30,8 +32,8 @@ Applies to RustWard 1.1.1. The list for earlier versions is in Git history
 
 | ID | Limitation |
 |---|---|
-| K-14 | **Locked in 1.1.1.** The built-in writer cannot be enabled while security finding S-7 is open; RustWard 1.1.1 cannot apply or roll back Windows policy itself. The administrator does both by hand (`SECURITY-REVIEW-V1.1.md` §4a, §4b). |
-| K-15 | The writer also writes policy values directly into the registry in addition to the Group Policy interface (finding S-7). Open. |
+| K-14 | 1.1.2-test: applied and rolled back only through the confirmed policy operation; unattended (automatic) application is not offered. Not runtime-verified on Windows. |
+| K-15 | S-7 (direct registry write beside the Group Policy interface) is removed from the code in 1.1.2-test; the replacement is not yet runtime-verified on Windows. |
 | K-16 | Requires the service to run as LocalSystem. |
 
 ## Product and packaging

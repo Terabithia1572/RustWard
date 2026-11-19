@@ -1,5 +1,7 @@
 # Device policy
 
+> **1.1.2-test:** RustWard can now apply and roll back this policy itself from the policy plan, through a confirmed, transactional Group Policy operation. Statements below that the writer is locked or that policy must be applied in `gpedit.msc` describe 1.1.1. See `V1.1.2-TEST-BUILD.md`.
+
 Applies to RustWard 1.1.1.
 
 ## 1. Target policy and its real status

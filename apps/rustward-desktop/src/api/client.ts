@@ -37,6 +37,10 @@ import type {
   SettingsView,
   SimulationView,
   UserRole,
+  PolicyOperationKind,
+  PolicyOperationPreviewView,
+  PolicyOperationStatusView,
+  PolicyOperationView,
 } from "./types";
 
 /** Error returned by the backend (validated server-side). */
@@ -55,6 +59,11 @@ export class ApiError extends Error {
 /** Transport to the RustWard backend. The UI never touches the database. */
 export interface Backend {
   call(request: Request): Promise<ResponseBody>;
+  /**
+   * Restart this application elevated through the Windows consent prompt
+   * (UAC). Only the desktop shell provides it.
+   */
+  relaunchElevated?(): Promise<"started" | "cancelled">;
 }
 
 function isIpcError(e: unknown): e is { code: ErrorCode; message: string; message_tr?: unknown } {
@@ -72,12 +81,20 @@ export function toApiError(e: unknown): ApiError {
 
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 
-/** Backend using the Tauri command `ipc_call` (the only allowed command). */
+/** Backend using the Tauri commands `ipc_call` and `relaunch_elevated`. */
 export function tauriBackend(invoke: Invoke): Backend {
   return {
     async call(request) {
       try {
         return (await invoke("ipc_call", { request })) as ResponseBody;
+      } catch (e) {
+        throw toApiError(e);
+      }
+    },
+    async relaunchElevated() {
+      try {
+        const r = await invoke("relaunch_elevated", {});
+        return r === "started" ? "started" : "cancelled";
       } catch (e) {
         throw toApiError(e);
       }
@@ -226,6 +243,44 @@ export class Api {
   /** Restore / rollback compound policy restrictions from Windows Group Policy. */
   async rollbackCompoundPolicy(): Promise<CompoundPolicyPlanView> {
     return expect(await this.call({ type: "rollback_compound_policy" }), "compound_policy_plan");
+  }
+  /** Prepare a confirmed Windows policy operation (changes nothing). */
+  async preparePolicyOperation(options: {
+    operation: PolicyOperationKind;
+    retroactive: boolean;
+    expectedPolicyVersion: number;
+  }): Promise<PolicyOperationPreviewView> {
+    return expect(
+      await this.call({
+        type: "prepare_policy_operation",
+        operation: options.operation,
+        retroactive: options.retroactive,
+        expected_policy_version: options.expectedPolicyVersion,
+      }),
+      "policy_operation_preview",
+    );
+  }
+  /** Execute a prepared operation with its one-time confirmation. */
+  async executePolicyOperation(operationId: string, confirmation: string): Promise<PolicyOperationView> {
+    return expect(
+      await this.call({ type: "execute_policy_operation", operation_id: operationId, confirmation }),
+      "policy_operation",
+    );
+  }
+  /** Read Windows back for an executed operation. */
+  async verifyPolicyOperation(operationId: string): Promise<PolicyOperationView> {
+    return expect(await this.call({ type: "verify_policy_operation", operation_id: operationId }), "policy_operation");
+  }
+  /** Latest and active Windows policy operations. */
+  async policyOperationStatus(): Promise<PolicyOperationStatusView> {
+    return expect(await this.call({ type: "get_policy_operation_status" }), "policy_operation_status");
+  }
+  /** Restart elevated through the Windows consent prompt (desktop shell only). */
+  async relaunchElevated(): Promise<"started" | "cancelled"> {
+    if (!this.backend.relaunchElevated) {
+      throw new ApiError("not_supported", "elevation is only available in the RustWard desktop application on Windows", "Yükseltme yalnızca Windows'taki RustWard masaüstü uygulamasında kullanılabilir");
+    }
+    return this.backend.relaunchElevated();
   }
   /** Targeted restart/recovery of a USB storage device stuck in Code 28. */
   async recoverDevice(deviceKey: string): Promise<DoneView> {

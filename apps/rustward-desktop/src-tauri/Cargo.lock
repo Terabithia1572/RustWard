@@ -2578,7 +2578,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustward-app"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2602,18 +2602,19 @@ dependencies = [
 
 [[package]]
 name = "rustward-desktop"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rustward-ipc",
  "rustward-ui-bridge",
  "serde_json",
  "tauri",
  "tauri-build",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rustward-enforcement"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rustward-core",
  "serde",
@@ -2624,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-ipc"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",
@@ -2637,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-storage"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "argon2",
  "getrandom 0.2.17",
@@ -2653,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-ui-bridge"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rustward-app",
  "rustward-ipc",
@@ -2663,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "rustward-windows"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "rustward-core",
  "rustward-enforcement",

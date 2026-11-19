@@ -7,7 +7,9 @@
 
 use rustward_core::policy_edit::{BulkManufacturerAction, ManufacturerInput};
 use rustward_ipc::PROTOCOL_VERSION;
-use rustward_ipc::messages::{AccessLevel, EventQuery, ExportFormat, Request, SettingsView};
+use rustward_ipc::messages::{
+    AccessLevel, EventQuery, ExportFormat, PolicyOperationKind, Request, SettingsView,
+};
 use serde_json::{Value, json};
 
 fn input() -> ManufacturerInput {
@@ -142,6 +144,19 @@ fn all_requests() -> Vec<Request> {
         Request::RecoverDevice {
             device_key: "0123456789abcdef0123456789abcdef".into(),
         },
+        Request::PreparePolicyOperation {
+            operation: PolicyOperationKind::Apply,
+            retroactive: true,
+            expected_policy_version: 1,
+        },
+        Request::ExecutePolicyOperation {
+            operation_id: "0".repeat(32),
+            confirmation: "0".repeat(64),
+        },
+        Request::VerifyPolicyOperation {
+            operation_id: "0".repeat(32),
+        },
+        Request::GetPolicyOperationStatus,
         Request::GetAuthStatus,
         Request::SetupInitialAdmin {
             username: "secadmin".into(),
@@ -240,6 +255,10 @@ fn all_requests() -> Vec<Request> {
             | Request::ApplyCompoundPolicy { .. }
             | Request::RollbackCompoundPolicy
             | Request::RecoverDevice { .. }
+            | Request::PreparePolicyOperation { .. }
+            | Request::ExecutePolicyOperation { .. }
+            | Request::VerifyPolicyOperation { .. }
+            | Request::GetPolicyOperationStatus
             | Request::GetAuthStatus
             | Request::SetupInitialAdmin { .. }
             | Request::Login { .. }

@@ -259,6 +259,9 @@ fn call_service_pipe(
         | Request::ApplyCompoundPolicy { .. }
         | Request::RollbackCompoundPolicy
         | Request::RecoverDevice { .. }
+        | Request::PreparePolicyOperation { .. }
+        | Request::ExecutePolicyOperation { .. }
+        | Request::VerifyPolicyOperation { .. }
         | Request::ApplyBulkManufacturers { .. } => Duration::from_secs(25),
         _ => DEFAULT_TIMEOUT,
     };

@@ -1,7 +1,7 @@
 [package]
 name = "rustward-desktop"
 description = "RustWard desktop administration app (Tauri 2 shell). The UI talks to the backend only through the single validated `ipc_call` command."
-version = "1.1.1"
+version = "1.1.2"
 edition = "2021"
 rust-version = "1.90"
 publish = false
@@ -18,6 +18,10 @@ tauri-build = { version = "2.7.4", default-features = false, features = [] }
 tauri = { version = "2.12.5", default-features = false, features = ["wry", "compression"] }
 rustward-ipc = { path = "../../../crates/rustward-ipc" }
 rustward-ui-bridge = { path = "../../../crates/rustward-ui-bridge" }
+
+[target.'cfg(windows)'.dependencies]
+# Consent prompt (UAC) for relaunching this executable only.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tauri = { version = "2.12.5", default-features = false, features = ["wry", "compression", "test"] }

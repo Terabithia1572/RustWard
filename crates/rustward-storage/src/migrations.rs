@@ -166,6 +166,28 @@ CREATE INDEX security_events_winuser ON security_events(windows_user);
 CREATE INDEX security_events_actor ON security_events(actor_username);
 ",
     ),
+    (
+        4,
+        r"
+-- Windows policy operations (apply / rollback) with their durable baseline.
+-- The record is written before anything in Windows changes and updated as
+-- the operation proceeds; rows are never deleted. The audit trail in
+-- security_events remains the append-only history.
+CREATE TABLE policy_operations (
+    operation_id  TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL CHECK (kind IN ('apply', 'rollback')),
+    outcome       TEXT NOT NULL,
+    is_active     INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+    created_ms    INTEGER NOT NULL,
+    updated_ms    INTEGER NOT NULL,
+    record_json   TEXT NOT NULL,
+    record_sha256 TEXT NOT NULL
+);
+CREATE INDEX policy_operations_created ON policy_operations(created_ms);
+CREATE TRIGGER policy_operations_no_delete BEFORE DELETE ON policy_operations
+BEGIN SELECT RAISE(ABORT, 'policy operation records are never deleted'); END;
+",
+    ),
 ];
 
 /// Latest schema version known to this build.

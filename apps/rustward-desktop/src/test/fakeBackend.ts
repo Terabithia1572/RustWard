@@ -756,6 +756,76 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
       case "load_synthetic_inventory":
       case "recover_device":
         return { type: "done", data: { message: `${r.type} done` } };
+      case "prepare_policy_operation":
+        return {
+          type: "policy_operation_preview",
+          data: {
+            operation_id: "0".repeat(32),
+            kind: r.operation,
+            plan_fingerprint: "f".repeat(64),
+            confirmation: "c".repeat(64),
+            expires_at_ms: Date.now() + 600_000,
+            policy_version: state.version,
+            revision_id: "fake",
+            policy_mode: "enforce",
+            allowed_brands: [],
+            denied_brands: ["Kingston"],
+            target: {
+              deny_device_ids: ["USBSTOR\\DiskKingston"],
+              allow_device_ids: [],
+              deny_instance_ids: [],
+              allow_instance_ids: [],
+              deny_device_retroactive: r.retroactive ?? true,
+              deny_instance_retroactive: false,
+              layered: false,
+            },
+            current_store: { source: "policy_store", key_exists: false, values: [], lists: [], other_values: 0, other_subkeys: 0 },
+            changes: ["create key Restrictions", "+ DenyDeviceIDs\\1 = USBSTOR\\DiskKingston"],
+            third_party_kept: [],
+            conflicts: [],
+            internal_disk_exclusions: [],
+            baseline: { tr: "Temel durum kaydedilir (test).", en: "Baseline is saved (test)." },
+            warnings: [],
+            windows_supported: true,
+            windows_support_reason: null,
+            blocked_reason: null,
+            nothing_to_do: false,
+            undoes_operation_id: null,
+          },
+        };
+      case "execute_policy_operation":
+      case "verify_policy_operation":
+        return {
+          type: "policy_operation",
+          data: {
+            operation_id: r.operation_id,
+            kind: "apply",
+            outcome: r.type === "verify_policy_operation" ? "applied_verified" : "applied_verification_pending",
+            message: { tr: "Test arka ucu.", en: "Test backend." },
+            created_ms: 0,
+            updated_ms: 0,
+            plan_fingerprint: "f".repeat(64),
+            actor: "admin",
+            windows_account: "TEST\\admin",
+            elevated: true,
+            registry_pol_backup: null,
+            registry_pol_backup_sha256: null,
+            changes_applied: [],
+            conflicts: [],
+            store_verified: true,
+            windows_verified: r.type === "verify_policy_operation",
+            windows_differences: [],
+            last_verified_ms: null,
+            verify_deadline_ms: 0,
+            failure_stage: null,
+            rollback_detail: [],
+            undoes_operation_id: null,
+            is_active: true,
+            windows_state: null,
+          },
+        };
+      case "get_policy_operation_status":
+        return { type: "policy_operation_status", data: { latest: null, active: null, rollback_available: false, legacy_entries: [] } };
       case "get_compound_policy_plan":
       case "apply_compound_policy":
       case "rollback_compound_policy": {

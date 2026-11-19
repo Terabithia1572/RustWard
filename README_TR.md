@@ -17,7 +17,7 @@
 >   belgesindedir.
 > - RustWard 1.1.1 Windows'ta hiçbir şeyi değiştirmez. Yönetici ilkeyi Grup
 >   İlkesi Düzenleyicisi'nde kendi eliyle uygular; RustWard sonucu Windows'tan
->   okuyarak doğrular. Otomatik uygulama bu sürümde kilitlidir.
+>   okuyarak doğrular. **1.1.2-test:** RustWard ilkeyi ilke planından, yükseltilmiş bir yöneticinin onayıyla kendisi de uygulayıp geri alabilir — bkz. [docs/V1.1.2-TEST-BUILD.md](docs/V1.1.2-TEST-BUILD.md). Windows üzerinde çalışma zamanında henüz doğrulanmadı.
 > - Aygıt kimliği aygıtın kendi bildirimidir; özgünlük kanıtı değildir.
 > - Dosyalar **kod imzalı değildir**.
 

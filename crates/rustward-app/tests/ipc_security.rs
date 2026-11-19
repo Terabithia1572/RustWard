@@ -17,7 +17,7 @@ use rustward_app::{AppConfig, AppService, BackendKind, EmptyInventory, default_p
 use rustward_core::catalog::{BrandIdentifier, IdentifierKind, Verification};
 use rustward_core::policy_edit::ManufacturerInput;
 use rustward_ipc::messages::{
-    AccessLevel, EventQuery, ExportFormat, Request, ResponseBody, SettingsView,
+    AccessLevel, EventQuery, ExportFormat, PolicyOperationKind, Request, ResponseBody, SettingsView,
 };
 use rustward_ipc::rpc::{Client, Handler, process, serve_connection, serve_connection_identified};
 use rustward_ipc::transport::mock_pair;
@@ -186,6 +186,18 @@ fn privileged_samples(version: u64) -> Vec<Request> {
         Request::RecoverDevice {
             device_key: "0123456789abcdef0123456789abcdef".into(),
         },
+        Request::PreparePolicyOperation {
+            operation: PolicyOperationKind::Apply,
+            retroactive: true,
+            expected_policy_version: version,
+        },
+        Request::ExecutePolicyOperation {
+            operation_id: "0123456789abcdef0123456789abcdef".into(),
+            confirmation: "0".repeat(64),
+        },
+        Request::VerifyPolicyOperation {
+            operation_id: "0123456789abcdef0123456789abcdef".into(),
+        },
         Request::SetupInitialAdmin {
             username: "admin1".into(),
             display_name: "Admin One".into(),
@@ -242,6 +254,9 @@ fn privileged_samples(version: u64) -> Vec<Request> {
             | Request::ApplyCompoundPolicy { .. }
             | Request::RollbackCompoundPolicy
             | Request::RecoverDevice { .. }
+            | Request::PreparePolicyOperation { .. }
+            | Request::ExecutePolicyOperation { .. }
+            | Request::VerifyPolicyOperation { .. }
             | Request::SetupInitialAdmin { .. }
             | Request::ResetPasswordWithRecovery { .. }
             | Request::CreateAppUser { .. }
@@ -249,6 +264,7 @@ fn privileged_samples(version: u64) -> Vec<Request> {
             | Request::DeleteAppUser { .. }
             | Request::ApplyBulkManufacturers { .. } => {}
             Request::GetDashboard
+            | Request::GetPolicyOperationStatus
             | Request::ListDevices { .. }
             | Request::ListManufacturers
             | Request::ExplainDevice { .. }

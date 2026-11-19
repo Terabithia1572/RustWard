@@ -99,6 +99,15 @@ export type Request =
   | { type: "apply_compound_policy"; retroactive?: boolean | undefined; expected_policy_version: number }
   | { type: "rollback_compound_policy" }
   | { type: "recover_device"; device_key: string }
+  | {
+      type: "prepare_policy_operation";
+      operation: PolicyOperationKind;
+      retroactive?: boolean | undefined;
+      expected_policy_version: number;
+    }
+  | { type: "execute_policy_operation"; operation_id: string; confirmation: string }
+  | { type: "verify_policy_operation"; operation_id: string }
+  | { type: "get_policy_operation_status" }
   | { type: "get_auth_status" }
   | { type: "setup_initial_admin"; username: string; display_name: string; password: string }
   | { type: "login"; username: string; password: string }
@@ -169,6 +178,10 @@ export const REQUEST_TYPES: readonly RequestType[] = [
   "apply_compound_policy",
   "rollback_compound_policy",
   "recover_device",
+  "prepare_policy_operation",
+  "execute_policy_operation",
+  "verify_policy_operation",
+  "get_policy_operation_status",
   "get_auth_status",
   "setup_initial_admin",
   "login",
@@ -217,6 +230,9 @@ export const PRIVILEGED: ReadonlySet<RequestType> = new Set<RequestType>([
   "apply_compound_policy",
   "rollback_compound_policy",
   "recover_device",
+  "prepare_policy_operation",
+  "execute_policy_operation",
+  "verify_policy_operation",
   "setup_initial_admin",
   "reset_password_with_recovery",
   "create_app_user",
@@ -593,6 +609,9 @@ export type ResponseBody =
   | { type: "backups"; data: BackupView[] }
   | { type: "restore_preview"; data: RestorePreviewView }
   | { type: "compound_policy_plan"; data: CompoundPolicyPlanView }
+  | { type: "policy_operation_preview"; data: PolicyOperationPreviewView }
+  | { type: "policy_operation"; data: PolicyOperationView }
+  | { type: "policy_operation_status"; data: PolicyOperationStatusView }
   | { type: "auth_status"; data: AuthStatusView }
   | { type: "login"; data: LoginResultView }
   | { type: "recovery_reset"; data: RecoveryResetView }
@@ -1195,4 +1214,100 @@ export interface AboutInfoView {
   security_limits_en: string[];
   acknowledgments_tr: string[];
   third_party_notices: string[];
+}
+
+// ---- Confirmed Windows policy operations (1.1.2) ---------------------------
+// Mirrors rustward-ipc PolicyOperation* views.
+
+export type PolicyOperationKind = "apply" | "rollback";
+
+export interface PolicyTargetView {
+  deny_device_ids: string[];
+  allow_device_ids: string[];
+  deny_instance_ids: string[];
+  allow_instance_ids: string[];
+  deny_device_retroactive: boolean;
+  deny_instance_retroactive: boolean;
+  layered: boolean;
+}
+
+export interface PolicyStoreView {
+  source: "policy_store" | "effective_registry" | string;
+  key_exists: boolean;
+  values: { name: string; value: string }[];
+  lists: { name: string; entries: string[] }[];
+  other_values: number;
+  other_subkeys: number;
+}
+
+export interface PolicyOperationPreviewView {
+  operation_id: string;
+  kind: PolicyOperationKind;
+  plan_fingerprint: string;
+  confirmation: string;
+  expires_at_ms: number;
+  policy_version: number;
+  revision_id: string;
+  policy_mode: string;
+  allowed_brands: string[];
+  denied_brands: string[];
+  target: PolicyTargetView;
+  current_store: PolicyStoreView;
+  changes: string[];
+  third_party_kept: string[];
+  conflicts: string[];
+  internal_disk_exclusions: string[];
+  baseline: TextTrEn;
+  warnings: TextTrEn[];
+  windows_supported: boolean;
+  windows_support_reason: TextTrEn | null;
+  blocked_reason: TextTrEn | null;
+  nothing_to_do: boolean;
+  undoes_operation_id: string | null;
+}
+
+export type PolicyOperationOutcome =
+  | "writing"
+  | "applied_verified"
+  | "applied_verification_pending"
+  | "applied_verification_incomplete"
+  | "failed_nothing_changed"
+  | "failed_rolled_back"
+  | "failed_rollback_incomplete"
+  | "rolled_back_verified"
+  | "rolled_back_verification_pending"
+  | "rolled_back_verification_incomplete";
+
+export interface PolicyOperationView {
+  operation_id: string;
+  kind: PolicyOperationKind;
+  outcome: PolicyOperationOutcome | string;
+  message: TextTrEn;
+  created_ms: number;
+  updated_ms: number;
+  plan_fingerprint: string;
+  actor: string;
+  windows_account: string;
+  elevated: boolean;
+  registry_pol_backup: string | null;
+  registry_pol_backup_sha256: string | null;
+  changes_applied: string[];
+  conflicts: string[];
+  store_verified: boolean;
+  windows_verified: boolean;
+  windows_differences: string[];
+  last_verified_ms: number | null;
+  verify_deadline_ms: number;
+  failure_stage: string | null;
+  rollback_detail: string[];
+  undoes_operation_id: string | null;
+  is_active: boolean;
+  windows_state: PolicyStoreView | null;
+}
+
+export interface PolicyOperationStatusView {
+  latest: PolicyOperationView | null;
+  active: PolicyOperationView | null;
+  rollback_available: boolean;
+  legacy_entries: string[];
 }

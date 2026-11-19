@@ -299,7 +299,17 @@ if ((Invoke-Logged 'npm-ci' $App 'npm ci --no-audit --no-fund') -ne 0) {
 
 $tauriConf = Get-Content -LiteralPath (Join-Path $Tauri 'tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $ProductVersion = [string]$tauriConf.version
-if (-not $ProductVersion) { $ProductVersion = '1.1.1' }
+if (-not $ProductVersion) { $ProductVersion = '1.1.2' }
+# Optional release label (packaging\release-label.txt, e.g. 'test'): names the
+# output folder and files v<version>-<label>. The product version stays
+# numeric because Windows Installer accepts only numeric versions.
+$ReleaseName = "v$ProductVersion"
+$labelFile = Join-Path $Root 'packaging\release-label.txt'
+if (Test-Path -LiteralPath $labelFile) {
+    $label = (Get-Content -LiteralPath $labelFile -Raw).Trim()
+    if ($label -notmatch '^[a-z0-9]{1,16}$') { throw 'packaging\release-label.txt must hold 1-16 lower-case letters or digits' }
+    $ReleaseName = "v$ProductVersion-$label"
+}
 $commit = 'unknown'
 try {
     $shaOut = (& cmd.exe /d /c "git -C `"$Root`" rev-parse HEAD 2>nul") -join ''
@@ -316,7 +326,7 @@ if ($commit -ne 'unknown') {
 }
 $env:RUSTWARD_GIT_SHA = $commit
 $env:RUSTWARD_BUILD_TIMESTAMP = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-Write-Info ("Surum: v{0}  RUSTWARD_GIT_SHA={1}  kaynak agaci={2}  RUSTWARD_BUILD_TIMESTAMP={3}" -f $ProductVersion, $env:RUSTWARD_GIT_SHA, $treeState, $env:RUSTWARD_BUILD_TIMESTAMP)
+Write-Info ("Surum: {0}  RUSTWARD_GIT_SHA={1}  kaynak agaci={2}  RUSTWARD_BUILD_TIMESTAMP={3}" -f $ReleaseName, $env:RUSTWARD_GIT_SHA, $treeState, $env:RUSTWARD_BUILD_TIMESTAMP)
 if ($treeState -ne 'clean') {
     Write-Host "UYARI: kaynak agaci '$treeState'. Bu derleme bir SURUM derlemesi DEGILDIR." -ForegroundColor Yellow
 }
@@ -359,14 +369,14 @@ $dumpbin = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC') -Recurse -Fil
     Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
 $info = @(
     'RustWard Windows derleme bilgisi'
-    "Sürüm: v$ProductVersion   Tarih: $Stamp   Commit: $commit"
+    "Sürüm: $ReleaseName (ürün sürümü $ProductVersion)   Tarih: $Stamp   Commit: $commit"
     "Kaynak ağacı / source tree: $treeState$(if ($treeState -ne 'clean') { '   *** SÜRÜM DERLEMESİ DEĞİLDİR / NOT A RELEASE BUILD ***' })"
     "Build Timestamp: $($env:RUSTWARD_BUILD_TIMESTAMP)"
     ("Derleme makinesi / build host: {0} {1} {2}.{3}" -f $hostName, $cv.DisplayVersion, $cv.CurrentBuild, $cv.UBR)
     ("rustc: " + (($rustcInfo -split "`n")[0]))
     "Node.js: $nodeV   WebView2 Runtime: $wv"
     ''
-    "v${ProductVersion}: yönetici kimlik doğrulaması, denetim kaydı, masaüstü bildirim ajanı. Otomatik Windows ilkesi uygulaması varsayılan olarak KAPALIDIR; kurulum hiçbir Windows ilkesini değiştirmez."
+    "${ReleaseName}: Windows ilkesi yalnızca onaylı ilke işlemiyle (yükseltilmiş yönetici onayı, tek Grup İlkesi işlemi, geri okuma) değiştirilir; kurulum hiçbir Windows ilkesini değiştirmez. TEST DERLEMESİDİR: çalışma zamanında Windows üzerinde doğrulanmamıştır."
     "Dosyalar kod imzalı DEĞİLDİR. / The files are NOT code-signed."
     ''
 )
@@ -419,13 +429,13 @@ if (-not $SkipPreview) {
 # ---------------------------------------------------------------- 7. Complete MSI
 $msiNote = 'MSI: atlandı (-SkipMsi).'
 $msiOk = $true
-$VersionDist = Join-Path $Dist "v$ProductVersion"
+$VersionDist = Join-Path $Dist $ReleaseName
 New-Item -ItemType Directory -Force -Path $VersionDist | Out-Null
-$versionExeName = "RustWard-v$ProductVersion.exe"
+$versionExeName = "RustWard-$ReleaseName.exe"
 $versionExePath = Join-Path $VersionDist $versionExeName
 Copy-Item -LiteralPath (Join-Path $Dist 'RustWard.exe') -Destination $versionExePath -Force
 
-$versionZipName = "RustWard-v$ProductVersion-Portable.zip"
+$versionZipName = "RustWard-$ReleaseName-Portable.zip"
 $versionZipPath = Join-Path $VersionDist $versionZipName
 if (Test-Path -LiteralPath $versionZipPath) { Remove-Item -LiteralPath $versionZipPath -Force }
 # Configuration templates and the documents an administrator needs offline
@@ -446,7 +456,7 @@ foreach ($f in @('README.md', 'README_TR.md')) {
     $src = Join-Path $Root $f
     if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $portableDocs -Force }
 }
-foreach ($f in @('INSTALLATION.md', 'ADMINISTRATOR-GUIDE.md', 'DEVICE-POLICY.md', 'WINDOWS-ENFORCEMENT.md', 'ROLLBACK-GUIDE.md', 'KNOWN-LIMITATIONS.md')) {
+foreach ($f in @('V1.1.2-TEST-BUILD.md', 'INSTALLATION.md', 'ADMINISTRATOR-GUIDE.md', 'DEVICE-POLICY.md', 'WINDOWS-ENFORCEMENT.md', 'ROLLBACK-GUIDE.md', 'KNOWN-LIMITATIONS.md')) {
     $src = Join-Path (Join-Path $Root 'docs') $f
     if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $portableDocs -Force }
 }
@@ -531,7 +541,7 @@ if (-not $SkipMsi) {
         $inst = Join-Path $Dist 'installer'
         New-Item -ItemType Directory -Force -Path $inst | Out-Null
         Copy-Item -LiteralPath $msi.FullName -Destination $inst -Force
-        $versionMsiName = "RustWard-v$ProductVersion-x64-Setup.msi"
+        $versionMsiName = "RustWard-$ReleaseName-x64-Setup.msi"
         $versionMsiPath = Join-Path $VersionDist $versionMsiName
         Copy-Item -LiteralPath $msi.FullName -Destination $versionMsiPath -Force
         $mh = (Get-FileHash -Algorithm SHA256 -LiteralPath $versionMsiPath).Hash.ToLowerInvariant()

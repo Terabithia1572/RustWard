@@ -26,6 +26,9 @@ use rustward_enforcement::compound_policy::{
 use rustward_enforcement::device_install::RESTRICTIONS_KEY;
 use rustward_enforcement::observer::EvidenceLevel;
 use rustward_enforcement::policy_state::{PolicySnapshot, RegData};
+use rustward_enforcement::policy_transaction::{
+    PlannedEdit, RestrictionsSnapshot, TransactionFailure, TransactionReport,
+};
 use rustward_ipc::messages::{
     EnforcementSessionView, LadderStepView, ObservedDeviceView, SessionView, TextTrEn,
 };
@@ -34,6 +37,8 @@ use rustward_storage::{
     ApprovedPolicyRecord, EventFilter, NewEvent, SecurityEvent, Severity, device_key,
     mask_instance_id, sha256_hex,
 };
+#[cfg(windows)]
+use rustward_windows::gpo_writer::GpoPolicyWriter;
 
 use super::{AppService, Inner, edit_err, empty_snapshot, storage_err};
 
@@ -205,7 +210,35 @@ pub trait GpoBackend: Send + Sync {
     fn trigger_refresh(&self);
     /// Requests OS PnP hardware rescan.
     fn trigger_rescan(&self);
+    /// Managed Restrictions state in the Local Group Policy store. Read-only.
+    fn read_policy_store(&self) -> Result<RestrictionsSnapshot, String> {
+        Err(BACKEND_LACKS_TRANSACTIONS.into())
+    }
+    /// Managed Restrictions state in the effective registry. Read-only.
+    fn read_effective_policy(&self) -> Result<RestrictionsSnapshot, String> {
+        Err(BACKEND_LACKS_TRANSACTIONS.into())
+    }
+    /// Bytes of the machine `Registry.pol` for a durable backup; `Ok(None)`
+    /// when the file does not exist yet. Read-only.
+    fn registry_pol_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        Err(BACKEND_LACKS_TRANSACTIONS.into())
+    }
+    /// One transactional edit through the Local Group Policy interface
+    /// (see `GpoPolicyWriter::execute_transaction`).
+    fn execute_transaction(
+        &self,
+        plan: &mut dyn FnMut(&RestrictionsSnapshot) -> Result<PlannedEdit, String>,
+    ) -> Result<TransactionReport, TransactionFailure> {
+        let _ = plan;
+        Err(TransactionFailure::unchanged(
+            "prepare",
+            BACKEND_LACKS_TRANSACTIONS.into(),
+        ))
+    }
 }
+
+const BACKEND_LACKS_TRANSACTIONS: &str =
+    "this Windows backend does not support policy transactions";
 
 #[derive(Debug, Default, Clone, Copy)]
 struct RealWindowsGpoBackend;
@@ -230,27 +263,14 @@ impl GpoBackend for RealWindowsGpoBackend {
         third_party_allows: &[String],
         retroactive: bool,
     ) -> Result<(), String> {
-        #[cfg(windows)]
-        {
-            rustward_windows::gpo_writer::GpoPolicyWriter::apply_compound_policy_preserving(
-                deny_ids,
-                allow_ids,
-                third_party_denies,
-                third_party_allows,
-                retroactive,
-            )
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (
-                deny_ids,
-                allow_ids,
-                third_party_denies,
-                third_party_allows,
-                retroactive,
-            );
-            Err("Local Group Policy operations require Windows".into())
-        }
+        let _ = (
+            deny_ids,
+            allow_ids,
+            third_party_denies,
+            third_party_allows,
+            retroactive,
+        );
+        legacy_writer_removed()
     }
 
     fn restore_compound_policy(
@@ -258,18 +278,8 @@ impl GpoBackend for RealWindowsGpoBackend {
         third_party_denies: &[String],
         third_party_allows: &[String],
     ) -> Result<(), String> {
-        #[cfg(windows)]
-        {
-            rustward_windows::gpo_writer::GpoPolicyWriter::restore_compound_policy_preserving(
-                third_party_denies,
-                third_party_allows,
-            )
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (third_party_denies, third_party_allows);
-            Err("Local Group Policy operations require Windows".into())
-        }
+        let _ = (third_party_denies, third_party_allows);
+        legacy_writer_removed()
     }
 
     fn restart_device_instance(&self, instance_id: &str) -> Result<(), String> {
@@ -292,6 +302,57 @@ impl GpoBackend for RealWindowsGpoBackend {
     fn trigger_rescan(&self) {
         #[cfg(windows)]
         rustward_windows::gpo_writer::GpoPolicyWriter::trigger_device_rescan();
+    }
+
+    fn read_policy_store(&self) -> Result<RestrictionsSnapshot, String> {
+        #[cfg(windows)]
+        {
+            GpoPolicyWriter::read_policy_store()
+        }
+        #[cfg(not(windows))]
+        {
+            Err("Local Group Policy operations require Windows".into())
+        }
+    }
+
+    fn read_effective_policy(&self) -> Result<RestrictionsSnapshot, String> {
+        #[cfg(windows)]
+        {
+            GpoPolicyWriter::read_effective_policy()
+        }
+        #[cfg(not(windows))]
+        {
+            Err("reading the Windows registry requires Windows".into())
+        }
+    }
+
+    fn registry_pol_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(windows)]
+        {
+            GpoPolicyWriter::registry_pol_bytes()
+        }
+        #[cfg(not(windows))]
+        {
+            Err("Local Group Policy operations require Windows".into())
+        }
+    }
+
+    fn execute_transaction(
+        &self,
+        plan: &mut dyn FnMut(&RestrictionsSnapshot) -> Result<PlannedEdit, String>,
+    ) -> Result<TransactionReport, TransactionFailure> {
+        #[cfg(windows)]
+        {
+            GpoPolicyWriter::execute_transaction(plan)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = plan;
+            Err(TransactionFailure::unchanged(
+                "prepare",
+                "Local Group Policy operations require Windows".into(),
+            ))
+        }
     }
 }
 
@@ -336,61 +397,69 @@ impl GpoBackend for RefusingGpoBackend {
 
 static REFUSING_GPO_BACKEND: RefusingGpoBackend = RefusingGpoBackend;
 
-/// The built-in Windows writer stays unreachable while this names an open
-/// security finding, whatever the administrator switch says. `S-7`: the
-/// writer also writes policy values directly into the registry and discards
-/// errors of the supported interface on rollback
-/// (`docs/SECURITY-REVIEW-V1.1.md` section 4a). Set to `None` only together
-/// with the fix and its verification on Windows.
-pub const AUTOMATIC_WRITER_SECURITY_HOLD: Option<&str> = Some("S-7");
+/// What stays unavailable in the built-in Windows writer.
+///
+/// Security finding S-7 (direct registry writes beside the Group Policy
+/// interface; discarded errors on rollback) is resolved in 1.1.2 by
+/// replacing the writer: Windows policy is now changed only by a confirmed
+/// policy operation (`policy_operation.rs`), through `IGroupPolicyObject`
+/// alone, as one transaction with a durable baseline and read-back. The old
+/// write paths are closed rather than kept beside it, and unattended
+/// (automatic) application is not offered. This marker is what the settings
+/// screen shows for the unattended switch.
+pub const AUTOMATIC_WRITER_SECURITY_HOLD: Option<&str> = Some("unattended");
 
-/// Why a request to change Windows is refused.
+/// Why a request to change Windows through an old write path is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteRefusal {
-    /// The built-in writer is held back by an open security finding.
+    /// Unattended (automatic) application is not offered.
     SecurityHold,
-    /// The administrator switch is off.
-    AutomaticApplicationOff,
+    /// The old apply / rollback requests are replaced by the confirmed
+    /// policy operation.
+    Replaced,
+    /// Single-device Windows changes are not offered.
+    DeviceLevelUnavailable,
 }
 
 impl WriteRefusal {
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Self::SecurityHold => "security_hold",
-            Self::AutomaticApplicationOff => "automatic_application_off",
+            Self::SecurityHold => "unattended_application_unavailable",
+            Self::Replaced => "replaced_by_confirmed_operation",
+            Self::DeviceLevelUnavailable => "device_level_change_unavailable",
         }
     }
 
     pub(crate) fn finding(self) -> Option<&'static str> {
         match self {
             Self::SecurityHold => AUTOMATIC_WRITER_SECURITY_HOLD,
-            Self::AutomaticApplicationOff => None,
+            Self::Replaced | Self::DeviceLevelUnavailable => None,
         }
     }
 
     pub(crate) fn text(self) -> TextTrEn {
         match self {
-            Self::SecurityHold => {
-                let f = AUTOMATIC_WRITER_SECURITY_HOLD.unwrap_or("-");
-                TextTrEn {
-                    tr: format!(
-                        "Windows değiştirilmedi. Otomatik uygulama bu sürümde güvenlik nedeniyle kilitlidir (açık güvenlik bulgusu {f}); Ayarlar'dan açılamaz. İlkeyi yönetici olarak gpedit.msc ile elle uygulayın; RustWard sonucu Windows'tan okuyarak doğrular (Uygulama Hazırlığı ekranı)."
-                    ),
-                    en: format!(
-                        "Windows was not changed. Automatic application is locked in this version for security reasons (open security finding {f}); it cannot be turned on in Settings. Apply the policy by hand in gpedit.msc as an administrator; RustWard verifies the result by reading Windows (Enforcement readiness screen)."
-                    ),
-                }
-            }
-            Self::AutomaticApplicationOff => automatic_application_off_text(),
+            Self::SecurityHold => TextTrEn {
+                tr: "Gözetimsiz (otomatik) uygulama bu sürümde yoktur. Windows ilkesi yalnızca ilke planından, her seferinde yönetici onayıyla uygulanır ve geri okunarak doğrulanır.".into(),
+                en: "Unattended (automatic) application is not available in this version. Windows policy is applied only from the policy plan, each time with administrator confirmation, and verified by reading it back.".into(),
+            },
+            Self::Replaced => TextTrEn {
+                tr: "Windows değiştirilmedi. Bu istek, onaylı ilke işlemiyle değiştirildi: İzinli cihazlar ekranındaki ilke planından 'Windows'a Uygula' ile hazırlayın, değişiklikleri inceleyin ve onaylayın.".into(),
+                en: "Windows was not changed. This request is replaced by the confirmed policy operation: prepare it with 'Apply to Windows' in the policy plan on the Allowed devices screen, review the changes and confirm.".into(),
+            },
+            Self::DeviceLevelUnavailable => TextTrEn {
+                tr: "Windows değiştirilmedi. Tek bir cihaz için doğrudan Windows değişikliği bu sürümde yoktur. Cihaz kuralını ilke planına ekleyin ve planı onaylı ilke işlemiyle uygulayın.".into(),
+                en: "Windows was not changed. Direct Windows changes for a single device are not available in this version. Add the device rule to the policy plan and apply the plan with the confirmed policy operation.".into(),
+            },
         }
     }
 }
 
-fn automatic_application_off_text() -> TextTrEn {
-    TextTrEn {
-        tr: "Otomatik uygulama kapalı: RustWard, bir yönetici Ayarlar'dan açana kadar Windows politikasını veya cihazları değiştirmez. Bu sırada RustWard yalnızca gözlemler, doğrular ve kaydeder; politika değişikliğini yönetici Grup İlkesi Düzenleyicisi (gpedit.msc) ile kendisi yapabilir.".into(),
-        en: "Automatic application is off: RustWard does not change Windows policy or devices until an administrator turns it on in Settings. Meanwhile RustWard only observes, verifies and audits; an administrator can make policy changes in the Group Policy Editor (gpedit.msc).".into(),
-    }
+/// Result of every old write path in the Windows writer, which was removed
+/// with security finding S-7.
+#[allow(dead_code)]
+fn legacy_writer_removed() -> Result<(), String> {
+    Err("the pre-1.1.2 Windows writer was removed (security finding S-7); use the confirmed policy operation".into())
 }
 
 /// Whether a Windows policy entry was written by RustWard and may
@@ -578,8 +647,8 @@ impl AppService {
         self.gpo_backend.is_none() && self.is_live_windows()
     }
 
-    /// The security finding that keeps automatic application locked for
-    /// this service, if any. Shown by the settings screen.
+    /// Why the unattended switch cannot be turned on for this service, if
+    /// it cannot. Shown by the settings screen.
     pub(crate) fn automatic_application_hold(&self) -> Option<String> {
         if self.uses_builtin_writer() {
             AUTOMATIC_WRITER_SECURITY_HOLD.map(str::to_owned)
@@ -598,10 +667,18 @@ impl AppService {
         if self.gpo_backend.is_none() && !self.is_live_windows() {
             return None;
         }
-        if self.uses_builtin_writer() && AUTOMATIC_WRITER_SECURITY_HOLD.is_some() {
-            Some(WriteRefusal::SecurityHold)
-        } else if !self.automatic_application_on() {
-            Some(WriteRefusal::AutomaticApplicationOff)
+        // Every old write path is closed, for the built-in writer and for an
+        // injected one alike; only the confirmed policy operation writes.
+        Some(WriteRefusal::Replaced)
+    }
+
+    /// The backend the confirmed policy operation uses: an injected one
+    /// (tests) or the built-in Windows writer on a live Windows service.
+    pub(crate) fn policy_backend(&self) -> Option<&dyn GpoBackend> {
+        if let Some(ref custom) = self.gpo_backend {
+            Some(custom.as_ref())
+        } else if self.is_live_windows() {
+            Some(&REAL_WINDOWS_GPO_BACKEND)
         } else {
             None
         }
@@ -617,6 +694,12 @@ impl AppService {
     ) -> Result<(), IpcError> {
         let Some(refusal) = self.write_refusal() else {
             return Ok(());
+        };
+        let refusal = match operation {
+            "apply_device_block" | "restore_device_policy" | "recover_device" => {
+                WriteRefusal::DeviceLevelUnavailable
+            }
+            _ => refusal,
         };
         let text = refusal.text();
         {
@@ -658,7 +741,7 @@ impl AppService {
     /// Last line of defence before a write: refuse when any deny identifier
     /// also matches a connected disk that is not provably USB-attached, or
     /// when there is no inventory to check against.
-    fn refuse_internal_disk_matches(&self, deny_ids: &[String]) -> Result<(), String> {
+    pub(crate) fn refuse_internal_disk_matches(&self, deny_ids: &[String]) -> Result<(), String> {
         if deny_ids.is_empty() {
             return Ok(());
         }
@@ -686,13 +769,15 @@ impl AppService {
     }
 
     /// Verifies that the Local Group Policy COM API and policy store are functional.
+    ///
+    /// Since 1.1.2 this answers "can the confirmed policy operation run":
+    /// a backend exists, Windows edition and build are supported and the
+    /// Local Group Policy store opens.
     pub(crate) fn check_desktop_capability(&self) -> Result<(), TextTrEn> {
-        let Some(backend) = self.effective_gpo_backend() else {
+        let Some(backend) = self.policy_backend() else {
             return Err(blocker());
         };
-        if let Some(refusal) = self.write_refusal() {
-            return Err(refusal.text());
-        }
+        self.policy_windows_support()?;
         if let Err(e) = backend.check_capability() {
             return Err(TextTrEn {
                 tr: format!(
@@ -769,7 +854,7 @@ impl AppService {
         }
     }
 
-    fn session_event(
+    pub(crate) fn session_event(
         &self,
         g: &mut Inner,
         severity: Severity,
@@ -1239,7 +1324,6 @@ impl AppService {
                 }
                 #[cfg(windows)]
                 {
-                    use rustward_windows::gpo_writer::GpoPolicyWriter;
                     let (plan, revision_id) = {
                         let captured = self.capture_policy_unlocked();
                         let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
@@ -1256,12 +1340,7 @@ impl AppService {
                         (p.clone(), p.compiled.revision_id.clone())
                     };
 
-                    GpoPolicyWriter::apply_compound_policy(
-                        &plan.compiled.deny_hardware_ids,
-                        &plan.compiled.allow_hardware_ids,
-                        retroactive,
-                    )
-                    .map_err(|e| {
+                    legacy_writer_removed().map_err(|e| {
                         IpcError::new(ErrorCode::Internal, format!("GPO write failed: {e}"))
                     })?;
 
@@ -1338,7 +1417,6 @@ impl AppService {
             }
             #[cfg(windows)]
             {
-                use rustward_windows::gpo_writer::GpoPolicyWriter;
                 {
                     let mut g = self.lock()?;
                     self.session_event(
@@ -1369,7 +1447,7 @@ impl AppService {
                     }
                 }
 
-                GpoPolicyWriter::apply_compound_policy(&deny_ids, &[], retro).map_err(|e| {
+                legacy_writer_removed().map_err(|e| {
                     IpcError::new(ErrorCode::Internal, format!("GPO write failed: {e}"))
                 })?;
 
@@ -1477,7 +1555,6 @@ impl AppService {
                 }
                 #[cfg(windows)]
                 {
-                    use rustward_windows::gpo_writer::GpoPolicyWriter;
                     let plan = {
                         let captured = self.capture_policy_unlocked();
                         let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
@@ -1488,16 +1565,11 @@ impl AppService {
                     };
 
                     if plan.compiled.deny_hardware_ids.is_empty() {
-                        GpoPolicyWriter::restore_compound_policy().map_err(|e| {
+                        legacy_writer_removed().map_err(|e| {
                             IpcError::new(ErrorCode::Internal, format!("GPO restore failed: {e}"))
                         })?;
                     } else {
-                        GpoPolicyWriter::apply_compound_policy(
-                            &plan.compiled.deny_hardware_ids,
-                            &plan.compiled.allow_hardware_ids,
-                            true,
-                        )
-                        .map_err(|e| {
+                        legacy_writer_removed().map_err(|e| {
                             IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}"))
                         })?;
                     }
@@ -1578,7 +1650,6 @@ impl AppService {
             }
             #[cfg(windows)]
             {
-                use rustward_windows::gpo_writer::GpoPolicyWriter;
                 {
                     let mut g = self.lock()?;
                     self.session_event(
@@ -1606,13 +1677,13 @@ impl AppService {
                 }
 
                 if remaining_denies.is_empty() {
-                    GpoPolicyWriter::restore_compound_policy().map_err(|e| {
+                    legacy_writer_removed().map_err(|e| {
                         IpcError::new(ErrorCode::Internal, format!("GPO restore failed: {e}"))
                     })?;
                 } else {
-                    GpoPolicyWriter::apply_compound_policy(&remaining_denies, &[], true).map_err(
-                        |e| IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}")),
-                    )?;
+                    legacy_writer_removed().map_err(|e| {
+                        IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}"))
+                    })?;
                 }
 
                 GpoPolicyWriter::trigger_policy_refresh();
@@ -1634,19 +1705,10 @@ impl AppService {
         let g = self.lock()?;
         let v = Self::validated(&g.store)?;
         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-        let mut plan = Self::compound_plan(&g.store, &v, &snap.devices, snapshot_ref, true);
+        let plan = Self::compound_plan(&g.store, &v, &snap.devices, snapshot_ref, true);
         drop(g);
-        // The plan must not offer an action the service will refuse.
-        if let Some(refusal) = self.write_refusal() {
-            plan.can_apply = false;
-            if plan.blocker_reason.is_none() {
-                let text = refusal.text();
-                plan.blocker_reason = Some(rustward_enforcement::compound_policy::LocalizedText {
-                    tr: text.tr,
-                    en: text.en,
-                });
-            }
-        }
+        // Whether Windows can be changed is decided by the confirmed policy
+        // operation (`PreparePolicyOperation`), which says why when it cannot.
         Ok(plan)
     }
 
@@ -2721,10 +2783,14 @@ impl AppService {
         // Every reason the system is not in a verified protection state.
         let mut blockers = Vec::new();
         if self.is_live_windows()
-            && let Some(refusal) = self.write_refusal()
+            && let Err(t) = self.check_desktop_capability()
         {
-            let t = refusal.text();
-            blockers.push(blocker(refusal.code(), "action", t.tr, t.en));
+            blockers.push(blocker(
+                "policy_operation_unavailable",
+                "action",
+                t.tr,
+                t.en,
+            ));
         }
         if !self.is_live_windows() {
             blockers.push(blocker(

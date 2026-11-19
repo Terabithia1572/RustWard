@@ -1,5 +1,7 @@
 # Rollback guide
 
+> **1.1.2-test:** RustWard can now apply and roll back this policy itself from the policy plan, through a confirmed, transactional Group Policy operation. Statements below that the writer is locked or that policy must be applied in `gpedit.msc` describe 1.1.1. See `V1.1.2-TEST-BUILD.md`.
+
 Applies to RustWard 1.1.1. Keep a printed copy next to any machine on which
 a policy is applied: when a rollback is needed, the machine may be hard to
 use.

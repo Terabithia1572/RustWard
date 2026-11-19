@@ -274,7 +274,39 @@ pub fn validate_request(r: &Request) -> Result<(), IpcError> {
                 Err(bad("restore_id must be 32 hex characters"))
             }
         }
-        Request::GetCompoundPolicyPlan | Request::RollbackCompoundPolicy => Ok(()),
+        Request::GetCompoundPolicyPlan
+        | Request::RollbackCompoundPolicy
+        | Request::GetPolicyOperationStatus => Ok(()),
+        Request::PreparePolicyOperation {
+            expected_policy_version,
+            ..
+        } => {
+            if *expected_policy_version == 0 {
+                Err(bad("expected_policy_version must be at least 1"))
+            } else {
+                Ok(())
+            }
+        }
+        Request::ExecutePolicyOperation {
+            operation_id,
+            confirmation,
+        } => {
+            let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+            if !hex(operation_id, 32) {
+                Err(bad("operation_id must be 32 hex characters"))
+            } else if !hex(confirmation, 64) {
+                Err(bad("confirmation must be 64 hex characters"))
+            } else {
+                Ok(())
+            }
+        }
+        Request::VerifyPolicyOperation { operation_id } => {
+            if operation_id.len() == 32 && operation_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Ok(())
+            } else {
+                Err(bad("operation_id must be 32 hex characters"))
+            }
+        }
         Request::RecoverDevice { device_key } => {
             if device_key.len() == 32 && device_key.bytes().all(|b| b.is_ascii_hexdigit()) {
                 Ok(())

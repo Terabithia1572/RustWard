@@ -20,6 +20,7 @@ import type {
   ManufacturerPolicyView,
   ManufacturerView,
   ManufacturersView,
+  PolicyOperationKind,
   Verification,
 } from "../api/types";
 import {
@@ -37,6 +38,8 @@ import {
 } from "../components/ui";
 import { useI18n, type Translate } from "../i18n";
 import { useAction, useApi, useAuth, useResource } from "../lib/hooks";
+import type { TKey } from "../i18n/tr";
+import { ElevationPrompt, PolicyOperationDialog } from "./PolicyOperation";
 
 const VERIFICATIONS: Verification[] = ["unverified", "public_registry", "vendor_documented", "lab_verified"];
 
@@ -238,10 +241,15 @@ function WindowsPolicyPlanSection({
   readOnly: boolean;
   onActionDone: (msg: string) => void;
 }) {
-  const { t, pick } = useI18n();
-  const api = useApi();
-  const action = useAction();
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const { t, pick, formatTime } = useI18n();
+  const auth = useAuth();
+  const [flow, setFlow] = useState<PolicyOperationKind | null>(null);
+  const [opTick, setOpTick] = useState(0);
+  const opStatus = useResource((a) => a.policyOperationStatus(), `po-${opTick}`);
+  // The admin pipe accepts only an elevated Windows administrator; without
+  // one the window must be restarted through the consent prompt first.
+  const elevated = auth ? auth.windows_admin_channel : true;
+  const lastOp = opStatus.data?.latest ?? null;
 
   const isApplied = plan?.is_applied ?? false;
   const activeCount = plan?.observed.active_denies.length ?? 0;
@@ -251,26 +259,6 @@ function WindowsPolicyPlanSection({
   const deniedOverrides = (plan?.device_overrides ?? []).filter((d) => d.denied);
   const compiledDenySet = new Set(plan?.compiled.deny_hardware_ids ?? []);
   const thirdPartyDenies = (plan?.diff.retained_denies ?? []).filter((id) => !compiledDenySet.has(id));
-
-  const handleApply = async () => {
-    const res = await action.run(() =>
-      api.applyCompoundPolicy({
-        retroactive,
-        expectedPolicyVersion: view.policy_version,
-      }),
-    );
-    if (res) {
-      setConfirmOpen(false);
-      onActionDone(t("manufacturers.plan.appliedNotice"));
-    }
-  };
-
-  const handleRollback = async () => {
-    const res = await action.run(() => api.rollbackCompoundPolicy());
-    if (res) {
-      onActionDone(t("manufacturers.plan.rollbackNotice"));
-    }
-  };
 
   return (
     <Card
@@ -299,26 +287,21 @@ function WindowsPolicyPlanSection({
       }
       actions={
         <div className="flex items-center gap-2">
-          {activeCount > 0 && (
+          {opStatus.data?.rollback_available && (
             <Button
               variant="danger"
               icon={<Undo2 className="size-4" aria-hidden />}
-              disabled={readOnly || action.busy}
-              busy={action.busy}
-              onClick={() => void handleRollback()}
+              disabled={readOnly || !elevated || flow !== null}
+              onClick={() => setFlow("rollback")}
             >
-              {t("manufacturers.plan.restorePolicy")}
+              {t("policyop.rollbackButton")}
             </Button>
           )}
           <Button
             variant="primary"
             icon={<ShieldAlert className="size-4" aria-hidden />}
-            disabled={readOnly || action.busy || (plan ? !plan.can_apply : false)}
-            busy={action.busy}
-            onClick={() => {
-              action.setError(null);
-              setConfirmOpen(true);
-            }}
+            disabled={readOnly || !elevated || flow !== null || !plan}
+            onClick={() => setFlow("apply")}
           >
             {t("manufacturers.plan.applyCompound")}
           </Button>
@@ -326,6 +309,18 @@ function WindowsPolicyPlanSection({
       }
     >
       <div className="space-y-4 text-sm" data-testid="windows-policy-plan-section">
+        {!elevated && !readOnly && <ElevationPrompt />}
+        {lastOp && (
+          <div className="flex flex-wrap items-center gap-2 rounded border border-slate-200 p-2 text-xs dark:border-slate-800" data-testid="last-policy-operation">
+            <span className="font-semibold">{t("policyop.lastOperation")}:</span>
+            <Badge tone={lastOp.outcome === "applied_verified" || lastOp.outcome === "rolled_back_verified" ? "success" : lastOp.outcome.startsWith("failed") ? "danger" : "warning"}>
+              {t(`policyop.outcome.${lastOp.outcome}` as TKey)}
+            </Badge>
+            <span>{formatTime(lastOp.updated_ms)}</span>
+            <span className="font-mono text-slate-500">{lastOp.operation_id.slice(0, 12)}…</span>
+            <span>{pick(lastOp.message.en, lastOp.message.tr)}</span>
+          </div>
+        )}
         {plan?.blocker_reason && (
           <div className="rounded border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
             {pick(plan.blocker_reason.en, plan.blocker_reason.tr)}
@@ -416,7 +411,7 @@ function WindowsPolicyPlanSection({
         <div className="flex items-start gap-3 rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/40">
           <Toggle
             checked={retroactive}
-            disabled={readOnly || action.busy}
+            disabled={readOnly || flow !== null}
             label={t("manufacturers.plan.retroactiveToggle")}
             onChange={onRetroactiveChange}
           />
@@ -471,94 +466,17 @@ function WindowsPolicyPlanSection({
           </div>
         )}
 
-        {/* While the dialog is open the result is shown inside it: a notice
-            here would sit behind the modal layer where nobody can see it. */}
-        {!confirmOpen && action.error && <ErrorNotice error={action.error} />}
-
-        {/* Administrator Confirmation Dialog */}
-        {confirmOpen && (
-          <Dialog
-            open
-            title={t("manufacturers.plan.confirmTitle")}
-            onClose={() => setConfirmOpen(false)}
-            footer={
-              <>
-                <Button onClick={() => setConfirmOpen(false)}>{t("common.cancel")}</Button>
-                <Button
-                  variant="danger"
-                  busy={action.busy}
-                  disabled={action.busy}
-                  onClick={() => void handleApply()}
-                >
-                  {t("manufacturers.plan.confirmButton")}
-                </Button>
-              </>
-            }
-          >
-            <div className="space-y-3 text-sm">
-              {/* Every click ends in a visible result, in the dialog itself. */}
-              {action.busy && (
-                <p role="status" data-testid="apply-submitting" className="rounded-md border border-sky-300 bg-sky-50 p-2 text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100">
-                  {t("manufacturers.plan.submitting")}
-                </p>
-              )}
-              {!action.busy && action.error && (
-                <div data-testid="apply-result-error" className="space-y-2">
-                  <ErrorNotice error={action.error} />
-                  <p className="text-xs text-slate-700 dark:text-slate-300">{t("manufacturers.plan.notApplied")}</p>
-                </div>
-              )}
-              <p className="font-medium text-slate-800 dark:text-slate-200">
-                {t("manufacturers.plan.confirmBody")}
-              </p>
-
-              {/* Additions, Retentions & Removals */}
-              {plan && (
-                <div className="space-y-2 text-xs font-mono">
-                  {plan.diff.added_denies.length > 0 && (
-                    <div className="rounded border border-emerald-200 bg-emerald-50 p-2 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
-                      <div className="font-semibold">{t("manufacturers.plan.diffAdded")}:</div>
-                      <ul className="mt-1 list-disc pl-4">
-                        {plan.diff.added_denies.map((id) => (
-                          <li key={id}>+ {id}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {plan.diff.retained_denies.length > 0 && (
-                    <div className="rounded border border-blue-200 bg-blue-50 p-2 text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
-                      <div className="font-semibold">{t("manufacturers.plan.diffRetained")}:</div>
-                      <ul className="mt-1 list-disc pl-4">
-                        {plan.diff.retained_denies.map((id) => (
-                          <li key={id}>= {id}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {plan.diff.removed_denies.length > 0 && (
-                    <div className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-                      <div className="font-semibold">{t("manufacturers.plan.diffRemoved")}:</div>
-                      <ul className="mt-1 list-disc pl-4">
-                        {plan.diff.removed_denies.map((id) => (
-                          <li key={id}>- {id}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="rounded border border-slate-200 bg-slate-50 p-3 font-mono text-xs dark:border-slate-800 dark:bg-slate-900">
-                <div>Kayıt Defteri: HKLM\Software\Policies\Microsoft\Windows\DeviceInstall\Restrictions\DenyDeviceIDs</div>
-                <div>
-                  Geriye Dönük (Retroactive): {retroactive ? "1 (Etkin)" : "0 (Yalnızca yeni kurulumlar)"}
-                </div>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t("manufacturers.plan.diskSafetyOk")}
-              </p>
-            </div>
-          </Dialog>
+        {flow && (
+          <PolicyOperationDialog
+            kind={flow}
+            retroactive={retroactive}
+            expectedPolicyVersion={view.policy_version}
+            onClose={(changed) => {
+              setFlow(null);
+              setOpTick((n) => n + 1);
+              if (changed) onActionDone(t("manufacturers.plan.operationFinished"));
+            }}
+          />
         )}
       </div>
     </Card>

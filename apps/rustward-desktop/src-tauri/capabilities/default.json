@@ -1,6 +1,11 @@
 {
   "identifier": "default",
-  "description": "The main window may only call the validated ipc_call command. No core plugins, file system, shell, HTTP or opener access.",
-  "windows": ["main"],
-  "permissions": ["allow-ipc-call"]
+  "description": "The main window may call the validated ipc_call command and relaunch_elevated (restarts this executable through the Windows consent prompt, no arguments). No core plugins, file system, shell, HTTP or opener access.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-ipc-call",
+    "allow-relaunch-elevated"
+  ]
 }

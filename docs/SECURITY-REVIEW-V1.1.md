@@ -1,5 +1,7 @@
 # Security review — RustWard 1.1.x
 
+> **1.1.2-test:** RustWard can now apply and roll back this policy itself from the policy plan, through a confirmed, transactional Group Policy operation. Statements below that the writer is locked or that policy must be applied in `gpedit.msc` describe 1.1.1. See `V1.1.2-TEST-BUILD.md`.
+
 **Reviewed:** tag `v1.1.0` and branch `release/v1.1.x-completion` (1.1.1).
 **Method:** code reading and automated tests on Linux. **Nothing in this
 review was executed on Windows.** Statements about Windows behaviour are
@@ -49,7 +51,7 @@ existing one.
 | S-4 | High | A failed device restart silently fell back to removing the device | **Fixed.** Failure is reported; the administrator reconnects the device |
 | S-5 | High | The service re-applied the stored policy at every start, unattended | **Fixed.** Off by default; needs two administrator switches; otherwise drift is only reported |
 | S-6 | Medium | Rollback removed any entry starting with `USBSTOR\` or `SCSI\DISK`, including entries created by hand | **Fixed.** Only entries RustWard applied are removed; the comparison with Windows uses the same ownership rule |
-| S-7 | Medium | Policy is written through the Group Policy interface **and** directly into `HKLM\SOFTWARE\Policies\…\DeviceInstall\Restrictions`; in rollback, errors of the supported interface are discarded | **Open.** Code path, impact and options in section 4a |
+| S-7 | Medium | Policy is written through the Group Policy interface **and** directly into `HKLM\SOFTWARE\Policies\…\DeviceInstall\Restrictions`; in rollback, errors of the supported interface are discarded | **Resolved in code in 1.1.2-test** (`V1.1.2-TEST-BUILD.md`): the direct write and the blind deletes are removed; every call is checked; transactional with baseline and read-back. Not runtime-verified |
 | S-8 | Medium | `ACTIVATION_ENABLED = false` and its documentation claimed no write path existed | **Fixed.** Documentation corrected; a real runtime gate exists |
 | S-9 | Low | A unit test would have run `pnputil` on a Windows build machine | **Fixed** |
 | S-10 | High | Apply and rollback were recorded as successful when no backend existed or the write was not confirmed | **Fixed.** Success is recorded only after Windows was read back and equals the plan; otherwise the request fails and a critical event is recorded |

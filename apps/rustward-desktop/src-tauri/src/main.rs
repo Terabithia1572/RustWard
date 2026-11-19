@@ -1,7 +1,8 @@
 //! RustWard desktop shell.
 //!
-//! The webview can call exactly one command, `ipc_call`, which forwards a
-//! typed [`Request`] to the selected backend:
+//! The webview can call two commands. `relaunch_elevated` restarts this
+//! executable through the Windows consent prompt and takes no arguments.
+//! `ipc_call` forwards a typed [`Request`] to the selected backend:
 //! * release builds: the RustWard Windows service over named pipes, where the
 //!   service authorizes every privileged request against the caller's Windows
 //!   token (elevated administrator). The UI grants nothing by itself.
@@ -91,6 +92,90 @@ async fn ipc_call<R: tauri::Runtime>(
     result
 }
 
+/// Restart RustWard elevated through the Windows consent prompt (UAC).
+///
+/// Takes no arguments and can start nothing but this same executable, with
+/// no command line: it is not a way to run anything else elevated. Policy
+/// changes still go only through `ipc_call` to the RustWard service, which
+/// checks the elevated Windows token itself. Returns `started` (the elevated
+/// window opens and this one closes) or `cancelled` (the prompt was declined;
+/// nothing changes).
+#[tauri::command]
+async fn relaunch_elevated<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<String, IpcError> {
+    let outcome = tauri::async_runtime::spawn_blocking(elevate::relaunch)
+        .await
+        .map_err(|e| IpcError::new(ErrorCode::Internal, format!("elevation worker failed: {e}")))?
+        .map_err(|e| IpcError::new(ErrorCode::Internal, e))?;
+    match outcome {
+        elevate::Outcome::Started => {
+            // Give the webview a moment to show the result, then close this
+            // unelevated window; the elevated one is already starting.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                app.exit(0);
+            });
+            Ok("started".into())
+        }
+        elevate::Outcome::Cancelled => Ok("cancelled".into()),
+    }
+}
+
+/// Windows consent prompt for this executable only.
+mod elevate {
+    /// Result of a relaunch request.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub enum Outcome {
+        /// The elevated instance was started.
+        Started,
+        /// The administrator declined the prompt.
+        Cancelled,
+    }
+
+    #[cfg(windows)]
+    pub fn relaunch() -> Result<Outcome, String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_CANCELLED};
+        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(|e| format!("own executable not found: {e}"))?;
+        let file: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let verb: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: SHELLEXECUTEINFOW is plain data; all-zero is a valid start.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0);
+        info.fMask = SEE_MASK_NOASYNC;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        // SAFETY: `info` is initialised and its string pointers outlive the call.
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok != 0 {
+            return Ok(Outcome::Started);
+        }
+        // SAFETY: reads the calling thread's last error.
+        let err = unsafe { GetLastError() };
+        if err == ERROR_CANCELLED {
+            Ok(Outcome::Cancelled)
+        } else {
+            Err(format!(
+                "the elevation prompt could not be shown (Win32 error {err})"
+            ))
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn relaunch() -> Result<Outcome, String> {
+        Err("elevation through the Windows consent prompt is only available on Windows".into())
+    }
+}
+
 fn context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
@@ -120,7 +205,7 @@ fn with_backend<R: tauri::Runtime>(
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![ipc_call])
+        .invoke_handler(tauri::generate_handler![ipc_call, relaunch_elevated])
 }
 
 fn main() {

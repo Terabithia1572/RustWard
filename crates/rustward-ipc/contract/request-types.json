@@ -166,6 +166,22 @@
       "type": "recover_device"
     },
     {
+      "access": "administrator",
+      "type": "prepare_policy_operation"
+    },
+    {
+      "access": "administrator",
+      "type": "execute_policy_operation"
+    },
+    {
+      "access": "administrator",
+      "type": "verify_policy_operation"
+    },
+    {
+      "access": "read_only",
+      "type": "get_policy_operation_status"
+    },
+    {
       "access": "read_only",
       "type": "get_auth_status"
     },

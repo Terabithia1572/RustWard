@@ -17,6 +17,7 @@ pub mod inventory;
 pub mod l10n;
 mod lifecycle;
 mod observation;
+mod policy_operation;
 mod policy_source;
 mod v11;
 
@@ -129,6 +130,8 @@ struct Inner {
     restore_counter: u64,
     auth: auth::AuthManager,
     startup_reconcile_status: Option<String>,
+    /// Prepared Windows policy operations waiting for confirmation.
+    pending_policy_ops: HashMap<String, policy_operation::PendingPolicyOp>,
 }
 
 /// A verified backup waiting for `ApplyRestore`.
@@ -680,6 +683,7 @@ impl AppService {
                 restore_counter: 0,
                 auth: auth::AuthManager::new(false),
                 startup_reconcile_status: None,
+                pending_policy_ops: HashMap::new(),
             }),
             inventory: Mutex::new(inventory),
             clock,
@@ -3040,6 +3044,36 @@ impl AppService {
                 Ok(ResponseBody::CompoundPolicyPlan(Box::new(plan)))
             }
             Request::RecoverDevice { device_key } => self.recover_device(device_key, identity),
+            Request::PreparePolicyOperation {
+                operation,
+                retroactive,
+                expected_policy_version,
+            } => Ok(ResponseBody::PolicyOperationPreview(Box::new(
+                self.prepare_policy_operation(
+                    *operation,
+                    *retroactive,
+                    *expected_policy_version,
+                    identity,
+                    actor_override.as_deref(),
+                )?,
+            ))),
+            Request::ExecutePolicyOperation {
+                operation_id,
+                confirmation,
+            } => Ok(ResponseBody::PolicyOperation(Box::new(
+                self.execute_policy_operation(
+                    operation_id,
+                    confirmation,
+                    identity,
+                    actor_override.as_deref(),
+                )?,
+            ))),
+            Request::VerifyPolicyOperation { operation_id } => Ok(ResponseBody::PolicyOperation(
+                Box::new(self.verify_policy_operation(operation_id, identity)?),
+            )),
+            Request::GetPolicyOperationStatus => Ok(ResponseBody::PolicyOperationStatus(Box::new(
+                self.policy_operation_status()?,
+            ))),
             Request::SetWorkstationId {
                 workstation_id,
                 expected_policy_version,

@@ -355,6 +355,35 @@ pub enum Request {
         /// Device key (32 hex).
         device_key: String,
     },
+    /// Prepare a Windows policy operation (administrator). Compiles the plan,
+    /// reads the Local Group Policy store, lists the exact changes and issues
+    /// a one-time confirmation bound to the plan. Changes nothing.
+    PreparePolicyOperation {
+        /// Apply the plan, or roll back the operation in force.
+        operation: PolicyOperationKind,
+        /// "Also apply to installed devices" (apply only).
+        #[serde(default = "default_true")]
+        retroactive: bool,
+        /// Optimistic concurrency: the policy version shown on screen.
+        expected_policy_version: u64,
+    },
+    /// Execute a prepared operation (administrator). Accepted only with the
+    /// one-time confirmation from `PreparePolicyOperation`, from the same
+    /// Windows account, before it expires and while the plan is unchanged.
+    ExecutePolicyOperation {
+        /// Operation id from the preview (32 hex).
+        operation_id: String,
+        /// One-time confirmation from the preview (64 hex).
+        confirmation: String,
+    },
+    /// Read Windows back for an executed operation (administrator). Changes
+    /// nothing in Windows.
+    VerifyPolicyOperation {
+        /// Operation id (32 hex).
+        operation_id: String,
+    },
+    /// The latest and the active Windows policy operation (read-only).
+    GetPolicyOperationStatus,
     // ---- V1.1 auth, bulk policy, audit, notifications & about -----------
     /// Query authentication setup and session lock state (pre-login allowed).
     GetAuthStatus,
@@ -491,6 +520,7 @@ impl Request {
             | Self::GetSettings
             | Self::RunSimulation
             | Self::GetCompoundPolicyPlan
+            | Self::GetPolicyOperationStatus
             | Self::GetAuthStatus
             | Self::Login { .. }
             | Self::Logout
@@ -529,6 +559,9 @@ impl Request {
             | Self::ApplyCompoundPolicy { .. }
             | Self::RollbackCompoundPolicy
             | Self::RecoverDevice { .. }
+            | Self::PreparePolicyOperation { .. }
+            | Self::ExecutePolicyOperation { .. }
+            | Self::VerifyPolicyOperation { .. }
             | Self::SetupInitialAdmin { .. }
             | Self::ResetPasswordWithRecovery { .. }
             | Self::CreateAppUser { .. }
@@ -546,6 +579,203 @@ impl Request {
             .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
             .unwrap_or_else(|| "unknown".into())
     }
+}
+
+/// Kind of Windows policy operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyOperationKind {
+    /// Apply the compiled plan.
+    Apply,
+    /// Undo the operation in force.
+    Rollback,
+}
+
+impl PolicyOperationKind {
+    /// Stable code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Apply => "apply",
+            Self::Rollback => "rollback",
+        }
+    }
+}
+
+/// The managed values RustWard will write.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyTargetView {
+    /// `DenyDeviceIDs` entries.
+    pub deny_device_ids: Vec<String>,
+    /// `AllowDeviceIDs` entries.
+    pub allow_device_ids: Vec<String>,
+    /// `DenyInstanceIDs` entries.
+    pub deny_instance_ids: Vec<String>,
+    /// `AllowInstanceIDs` entries.
+    pub allow_instance_ids: Vec<String>,
+    /// `DenyDeviceIDsRetroactive`.
+    pub deny_device_retroactive: bool,
+    /// `DenyInstanceIDsRetroactive`.
+    pub deny_instance_retroactive: bool,
+    /// `AllowDenyLayered` is set.
+    pub layered: bool,
+}
+
+/// One managed value as found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyValueView {
+    /// Value name.
+    pub name: String,
+    /// Display form.
+    pub value: String,
+}
+
+/// One managed list as found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyListView {
+    /// Subkey name.
+    pub name: String,
+    /// Entries (`name = text`).
+    pub entries: Vec<String>,
+}
+
+/// The managed part of the Restrictions key in one store.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyStoreView {
+    /// Where this was read: `policy_store` or `effective_registry`.
+    pub source: String,
+    /// The Restrictions key exists.
+    pub key_exists: bool,
+    /// Managed values that are set.
+    pub values: Vec<PolicyValueView>,
+    /// Managed lists that exist.
+    pub lists: Vec<PolicyListView>,
+    /// Values under the key that RustWard never touches.
+    pub other_values: u32,
+    /// Subkeys under the key that RustWard never touches.
+    pub other_subkeys: u32,
+}
+
+/// A prepared operation: exactly what will change, and the confirmation
+/// needed to execute it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyOperationPreviewView {
+    /// Operation id (32 hex).
+    pub operation_id: String,
+    /// `apply` or `rollback`.
+    pub kind: PolicyOperationKind,
+    /// SHA-256 of the plan the confirmation is bound to.
+    pub plan_fingerprint: String,
+    /// One-time confirmation (64 hex). Valid once, for this account, until `expires_at_ms`.
+    pub confirmation: String,
+    /// Confirmation expiry (UTC ms).
+    pub expires_at_ms: i64,
+    /// Policy version.
+    pub policy_version: u64,
+    /// Compiled revision.
+    pub revision_id: String,
+    /// Policy mode (`observe` / `enforce`).
+    pub policy_mode: String,
+    /// Allowed brands.
+    pub allowed_brands: Vec<String>,
+    /// Denied brands.
+    pub denied_brands: Vec<String>,
+    /// What RustWard will have in Windows after an apply.
+    pub target: PolicyTargetView,
+    /// The policy store now.
+    pub current_store: PolicyStoreView,
+    /// The exact steps, in order.
+    pub changes: Vec<String>,
+    /// Entries in Windows that are not RustWard's and are kept.
+    pub third_party_kept: Vec<String>,
+    /// Things that will be left alone because someone else changed them.
+    pub conflicts: Vec<String>,
+    /// Identifiers left out because they match an internal disk.
+    pub internal_disk_exclusions: Vec<String>,
+    /// What is saved before anything changes.
+    pub baseline: LocalizedText,
+    /// Consequences to read before confirming.
+    pub warnings: Vec<LocalizedText>,
+    /// Windows edition and build are supported.
+    pub windows_supported: bool,
+    /// Why not, when they are not.
+    pub windows_support_reason: Option<LocalizedText>,
+    /// Why the operation cannot be executed, when it cannot.
+    pub blocked_reason: Option<LocalizedText>,
+    /// The steps are empty: Windows already matches.
+    pub nothing_to_do: bool,
+    /// The operation whose changes are undone first (rollback, re-apply).
+    pub undoes_operation_id: Option<String>,
+}
+
+/// State of one Windows policy operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyOperationView {
+    /// Operation id.
+    pub operation_id: String,
+    /// `apply` or `rollback`.
+    pub kind: PolicyOperationKind,
+    /// Outcome code: `writing`, `applied_verified`,
+    /// `applied_verification_pending`, `applied_verification_incomplete`,
+    /// `failed_nothing_changed`, `failed_rolled_back`,
+    /// `failed_rollback_incomplete`, `rolled_back_verified`,
+    /// `rolled_back_verification_pending`, `rolled_back_verification_incomplete`.
+    pub outcome: String,
+    /// Explanation.
+    pub message: LocalizedText,
+    /// Created (UTC ms).
+    pub created_ms: i64,
+    /// Last updated (UTC ms).
+    pub updated_ms: i64,
+    /// Plan fingerprint the administrator confirmed.
+    pub plan_fingerprint: String,
+    /// RustWard account that confirmed.
+    pub actor: String,
+    /// Windows account of the requesting process.
+    pub windows_account: String,
+    /// The requesting process was elevated.
+    pub elevated: bool,
+    /// Backup of `Registry.pol` taken before the change (file name).
+    pub registry_pol_backup: Option<String>,
+    /// SHA-256 of that backup.
+    pub registry_pol_backup_sha256: Option<String>,
+    /// Steps executed.
+    pub changes_applied: Vec<String>,
+    /// Things left alone.
+    pub conflicts: Vec<String>,
+    /// The saved policy store was read back and matches.
+    pub store_verified: bool,
+    /// The effective registry (Windows' policy processing) was read back and matches.
+    pub windows_verified: bool,
+    /// Differences found in the effective registry at the last check.
+    pub windows_differences: Vec<String>,
+    /// Last effective-registry check (UTC ms).
+    pub last_verified_ms: Option<i64>,
+    /// After this time a still-missing result is reported as incomplete.
+    pub verify_deadline_ms: i64,
+    /// Stage that failed.
+    pub failure_stage: Option<String>,
+    /// What restoring did.
+    pub rollback_detail: Vec<String>,
+    /// Operation undone by this one.
+    pub undoes_operation_id: Option<String>,
+    /// This apply operation's changes are in force.
+    pub is_active: bool,
+    /// What Windows holds now (effective registry), at the last check.
+    pub windows_state: Option<PolicyStoreView>,
+}
+
+/// Latest and active Windows policy operations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyOperationStatusView {
+    /// Most recent operation.
+    pub latest: Option<PolicyOperationView>,
+    /// The apply operation in force.
+    pub active: Option<PolicyOperationView>,
+    /// A rollback can be prepared.
+    pub rollback_available: bool,
+    /// Entries an earlier RustWard version wrote without a baseline.
+    pub legacy_entries: Vec<String>,
 }
 
 /// Service status as seen by the UI.
@@ -1101,6 +1331,12 @@ pub enum ResponseBody {
     RestorePreview(RestorePreviewView),
     /// Compound Windows policy plan.
     CompoundPolicyPlan(Box<CompoundPolicyPlanView>),
+    /// Prepared Windows policy operation (nothing changed yet).
+    PolicyOperationPreview(Box<PolicyOperationPreviewView>),
+    /// State of one Windows policy operation.
+    PolicyOperation(Box<PolicyOperationView>),
+    /// Latest and active Windows policy operations.
+    PolicyOperationStatus(Box<PolicyOperationStatusView>),
     // ---- V1.1 responses ---------------------------------------------------
     /// Authentication setup and active session lock status.
     AuthStatus(AuthStatusView),

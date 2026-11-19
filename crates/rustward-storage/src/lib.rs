@@ -112,6 +112,26 @@ const MIRROR_BATCH: i64 = 500;
 pub const MAX_MESSAGE_LEN: usize = 1000;
 
 /// Storage errors.
+/// A stored Windows policy operation. The record itself is JSON owned by
+/// the application layer; the store guards it with a SHA-256 checksum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyOperationRow {
+    /// Operation id.
+    pub operation_id: String,
+    /// `apply` or `rollback`.
+    pub kind: String,
+    /// Outcome code.
+    pub outcome: String,
+    /// This apply operation's changes are in force.
+    pub is_active: bool,
+    /// Created (UTC ms).
+    pub created_ms: i64,
+    /// Last updated (UTC ms).
+    pub updated_ms: i64,
+    /// Full record (JSON).
+    pub record_json: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
     /// SQLite error.
@@ -1884,6 +1904,119 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Insert or update a Windows policy operation record. When the row is
+    /// marked active, every other row is marked inactive in the same
+    /// transaction (at most one operation is in force).
+    ///
+    /// # Errors
+    /// Database errors; invalid kind.
+    pub fn save_policy_operation(&mut self, row: &PolicyOperationRow) -> Result<(), StorageError> {
+        if row.kind != "apply" && row.kind != "rollback" {
+            return Err(StorageError::Invalid(format!(
+                "policy operation kind '{}' is not allowed",
+                row.kind
+            )));
+        }
+        let sha = sha256_hex(row.record_json.as_bytes());
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if row.is_active {
+            tx.execute(
+                "UPDATE policy_operations SET is_active = 0
+                 WHERE is_active = 1 AND operation_id <> ?1",
+                params![row.operation_id],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO policy_operations
+                 (operation_id, kind, outcome, is_active, created_ms, updated_ms, record_json, record_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(operation_id) DO UPDATE SET
+                 outcome = excluded.outcome,
+                 is_active = excluded.is_active,
+                 updated_ms = excluded.updated_ms,
+                 record_json = excluded.record_json,
+                 record_sha256 = excluded.record_sha256",
+            params![
+                row.operation_id,
+                row.kind,
+                row.outcome,
+                row.is_active,
+                row.created_ms,
+                row.updated_ms,
+                row.record_json,
+                sha
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn policy_operation_where(
+        &self,
+        clause: &str,
+        arg: Option<&str>,
+    ) -> Result<Option<PolicyOperationRow>, StorageError> {
+        let sql = format!(
+            "SELECT operation_id, kind, outcome, is_active, created_ms, updated_ms, record_json, record_sha256
+             FROM policy_operations {clause}"
+        );
+        let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(PolicyOperationRow, String)> {
+            Ok((
+                PolicyOperationRow {
+                    operation_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    outcome: r.get(2)?,
+                    is_active: r.get(3)?,
+                    created_ms: r.get(4)?,
+                    updated_ms: r.get(5)?,
+                    record_json: r.get(6)?,
+                },
+                r.get(7)?,
+            ))
+        };
+        let found = match arg {
+            Some(a) => self.conn.query_row(&sql, params![a], map).optional()?,
+            None => self.conn.query_row(&sql, [], map).optional()?,
+        };
+        match found {
+            Some((row, sha)) if sha256_hex(row.record_json.as_bytes()) == sha => Ok(Some(row)),
+            Some((row, _)) => Err(StorageError::Integrity(format!(
+                "policy operation {} failed its checksum",
+                row.operation_id
+            ))),
+            None => Ok(None),
+        }
+    }
+
+    /// One policy operation by id.
+    ///
+    /// # Errors
+    /// Database errors; checksum mismatch.
+    pub fn policy_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<Option<PolicyOperationRow>, StorageError> {
+        self.policy_operation_where("WHERE operation_id = ?1", Some(operation_id))
+    }
+
+    /// The apply operation whose changes are currently in force, if any.
+    ///
+    /// # Errors
+    /// Database errors; checksum mismatch.
+    pub fn active_policy_operation(&self) -> Result<Option<PolicyOperationRow>, StorageError> {
+        self.policy_operation_where("WHERE is_active = 1 ORDER BY created_ms DESC LIMIT 1", None)
+    }
+
+    /// The most recent policy operation, if any.
+    ///
+    /// # Errors
+    /// Database errors; checksum mismatch.
+    pub fn latest_policy_operation(&self) -> Result<Option<PolicyOperationRow>, StorageError> {
+        self.policy_operation_where("ORDER BY created_ms DESC, rowid DESC LIMIT 1", None)
     }
 
     /// Clears the persisted approved Windows policy snapshot (called on intentional GPO rollback).

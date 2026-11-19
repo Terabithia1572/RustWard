@@ -13,9 +13,10 @@ IMPORTANT
   folder with the correct permissions. Creating the service by hand skips
   those permissions and is not supported.
 - The executables are NOT code-signed. Verify SHA256SUMS.txt.
-- Installing or starting RustWard changes no Windows policy. Automatic
-  application is locked in this version; an administrator applies policy by
-  hand in the Group Policy editor and RustWard verifies the result.
+- Installing or starting RustWard changes no Windows policy. Policy is
+  changed only by a confirmed policy operation from the policy plan (elevated
+  administrator, one Group Policy transaction, read back). See
+  docs\V1.1.2-TEST-BUILD.md. TEST BUILD: not runtime-verified on Windows.
 
 Contents
 - RustWard.exe             desktop application

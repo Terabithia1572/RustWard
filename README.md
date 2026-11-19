@@ -16,7 +16,7 @@ Device Installation Restrictions.**
 >   [docs/TEST-RESULTS-V1.1.md](docs/TEST-RESULTS-V1.1.md).
 > - RustWard 1.1.1 changes nothing in Windows. An administrator applies the
 >   policy by hand in the Group Policy editor; RustWard verifies the result by
->   reading Windows. Automatic application is locked in this version.
+>   reading Windows. **1.1.2-test:** RustWard can also apply and roll back the policy itself, from the policy plan, with an elevated administrator's confirmation — see [docs/V1.1.2-TEST-BUILD.md](docs/V1.1.2-TEST-BUILD.md). Not yet runtime-verified on Windows.
 > - Device identity is self-reported by the device and is never proof of
 >   authenticity.
 > - Binaries are **not code-signed**.
