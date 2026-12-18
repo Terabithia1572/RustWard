@@ -215,11 +215,92 @@ fn device_name(r: &DeviceRecord) -> String {
 }
 
 fn driver_installed(r: &DeviceRecord) -> Option<bool> {
+    if !r.drive_letters.is_empty()
+        || !r.volume_paths.is_empty()
+        || r.service.as_deref().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Some(true);
+    }
     match r.problem_code {
         Some(CM_PROB_NOT_CONFIGURED | CM_PROB_FAILED_INSTALL) => Some(false),
-        _ if r.service.as_deref().is_some_and(|s| !s.is_empty()) => Some(true),
         _ => None,
     }
+}
+
+fn device_is_storage_service(service: Option<&str>) -> bool {
+    let Some(svc) = service.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    svc.eq_ignore_ascii_case("disk")
+        || svc.eq_ignore_ascii_case("partmgr")
+        || svc.eq_ignore_ascii_case("volume")
+        || svc.eq_ignore_ascii_case("usbstor")
+        || svc.eq_ignore_ascii_case("uaspstor")
+        || svc.eq_ignore_ascii_case("cdrom")
+}
+
+/// Returns `true` when `record` or any correlated descendant/sibling in the same
+/// physical USB/container storage subtree shows an active storage driver or mounted volume.
+pub(crate) fn correlated_storage_accessible(
+    record: &DeviceRecord,
+    index: Option<&SnapshotIndex<'_>>,
+) -> bool {
+    if !record.drive_letters.is_empty()
+        || !record.volume_paths.is_empty()
+        || device_is_storage_service(record.service.as_deref())
+    {
+        return true;
+    }
+    let Some(idx) = index else {
+        return false;
+    };
+    let rec_cid = non_zero_container_id(record.container_id.as_deref());
+    let rec_usb_parent = record
+        .parent_instance_id
+        .as_deref()
+        .filter(|p| p.to_ascii_uppercase().starts_with("USB\\VID_"));
+
+    for other in &idx.snapshot().devices {
+        if other.instance_id.eq_ignore_ascii_case(&record.instance_id) {
+            continue;
+        }
+        let is_ancestor = idx
+            .ancestors(record)
+            .iter()
+            .any(|a| a.instance_id.eq_ignore_ascii_case(&other.instance_id));
+        let is_descendant = idx
+            .ancestors(other)
+            .iter()
+            .any(|a| a.instance_id.eq_ignore_ascii_case(&record.instance_id));
+        let same_container = rec_cid.is_some_and(|cid| {
+            non_zero_container_id(other.container_id.as_deref())
+                .is_some_and(|oc| oc.eq_ignore_ascii_case(cid))
+        });
+        let same_usb_parent = rec_usb_parent.is_some_and(|p| {
+            other
+                .parent_instance_id
+                .as_deref()
+                .is_some_and(|op| op.eq_ignore_ascii_case(p))
+        });
+
+        if !(is_ancestor || is_descendant || same_container || same_usb_parent) {
+            continue;
+        }
+        if !other.drive_letters.is_empty() || !other.volume_paths.is_empty() {
+            return true;
+        }
+        // Only non-ancestor siblings/descendants (such as UASP SCSI\Disk children or extra LUNs)
+        // having an active disk/volume/storage driver contradicts a claimed device block;
+        // a USB\VID_ parent holding USBSTOR/UASPStor while its child DiskDrive has Code 28 is normal.
+        if !is_ancestor
+            && other.present == Some(true)
+            && other.problem_code != Some(CM_PROB_FAILED_INSTALL)
+            && device_is_storage_service(other.service.as_deref())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Observe one device without SetupAPI correlation metadata.
@@ -230,16 +311,17 @@ pub fn observe_device(
     live: &PolicySnapshot,
     restrictions: bool,
 ) -> ObservedDevice {
-    observe_device_with_setupapi(record, decision, live, restrictions, false, None)
+    observe_device_with_context(record, decision, live, restrictions, false, None, None)
 }
 
-fn observe_device_with_setupapi(
+fn observe_device_with_context(
     record: &DeviceRecord,
     decision: &Decision,
     live: &PolicySnapshot,
     restrictions: bool,
     setupapi_log_readable: bool,
     setupapi_match: Option<&SetupApiDenialRecord>,
+    index: Option<&SnapshotIndex<'_>>,
 ) -> ObservedDevice {
     let windows_rule = evaluate_install(live, record);
     let prevented = matches!(windows_rule, InstallOutcome::Prevented { .. });
@@ -247,9 +329,13 @@ fn observe_device_with_setupapi(
     let installed = driver_installed(record);
     let failed_install_code = record.problem_code == Some(CM_PROB_FAILED_INSTALL);
     let not_configured_code = record.problem_code == Some(CM_PROB_NOT_CONFIGURED);
-    let setupapi_verified = setupapi_match.is_some();
-    let verified_install_denied =
-        prevented && failed_install_code && (!setupapi_log_readable || setupapi_verified);
+    let storage_accessible = correlated_storage_accessible(record, index);
+    let setupapi_verified = setupapi_log_readable && setupapi_match.is_some();
+    let verified_install_denied = prevented
+        && failed_install_code
+        && installed != Some(true)
+        && !storage_accessible
+        && setupapi_verified;
     let rw_deny = decision.verdict == Verdict::Deny;
 
     let mut states = Vec::new();
@@ -278,17 +364,29 @@ fn observe_device_with_setupapi(
             CM_PROB_FAILED_INSTALL
         );
         if setupapi_verified {
-            notes.push("SetupAPI günlüğünde güncel 0xE0000248 sistem politikası engeli doğrulandı.");
+            notes
+                .push("SetupAPI günlüğünde güncel 0xE0000248 sistem politikası engeli doğrulandı.");
         }
         notes.push(
             "Windows bu cihazın sürücü kurulumunu reddetti; disk ve birim nesnesi oluşmaz. Okuma/yazma yolları ayrıca test edilmedi.",
         );
-    } else if prevented && failed_install_code {
+    } else if prevented && failed_install_code && storage_accessible {
         states.push(ObservedState::StatusUnknown);
         evidence = EvidenceLevel::PolicyOnly;
         label_status_tr =
-            "Kurulum başarısız (Kod 28) — SetupAPI 0xE0000248 doğrulanmadı".to_string();
-        notes.push("Windows Kod 28 bildiriyor ve politika kuralı eşleşiyor; ancak okunabilen SetupAPI günlüğünde aktif 0xE0000248 sistem politikası engeli doğrulanmadığı için doğrulanmış engelleme uyarısı üretilmedi.");
+            "Kod 28 bildirildi ancak etkin sürücü/birim erişilebilir görünüyor — engelleme doğrulanmadı"
+                .to_string();
+        notes.push("Cihaz Kod 28 ve eşleşen politika kuralı bildirse de aktif depolama sürücüsü veya takılı birim/sürücü harfi mevcut olduğundan engelleme doğrulanmadı.");
+    } else if prevented && failed_install_code {
+        states.push(ObservedState::StatusUnknown);
+        evidence = EvidenceLevel::PolicyOnly;
+        label_status_tr = if setupapi_log_readable {
+            "Kurulum başarısız (Kod 28) — SetupAPI 0xE0000248 doğrulanmadı".to_string()
+        } else {
+            "Kurulum başarısız (Kod 28) — SetupAPI günlüğü okunamadı, engel doğrulanmadı"
+                .to_string()
+        };
+        notes.push("Windows Kod 28 bildiriyor ve politika kuralı eşleşiyor; ancak SetupAPI günlüğü okunamıyor veya güncel 0xE0000248 sistem politikası engeli doğrulanmadığı için doğrulanmış engelleme bildirimi üretilmedi.");
     } else if prevented && not_configured_code {
         // CM_PROB_NOT_CONFIGURED (1) alone NEVER counts as verified policy denial.
         states.push(ObservedState::StatusUnknown);
@@ -412,7 +510,7 @@ fn non_zero_container_id(cid: Option<&str>) -> Option<&str> {
     }
 }
 
-fn matching_setupapi_denial<'a>(
+pub(crate) fn matching_setupapi_denial<'a>(
     record: &DeviceRecord,
     index: &SnapshotIndex<'_>,
     captured: &'a CapturedPolicy,
@@ -496,13 +594,14 @@ pub fn observe(
         .filter_map(|d| {
             index.get(&d.instance_id).map(|r| {
                 let setupapi_match = matching_setupapi_denial(r, &index, captured);
-                let mut o = observe_device_with_setupapi(
+                let mut o = observe_device_with_context(
                     r,
                     d,
                     &captured.values,
                     restrictions,
                     captured.setupapi_log_readable,
                     setupapi_match,
+                    Some(&index),
                 );
                 o.assessment = Some(assess(
                     d,
@@ -536,10 +635,9 @@ mod tests {
 
     #[test]
     fn code_1_never_yields_install_denied_and_setupapi_gates_verified_denial() {
-        let catalog = ValidatedCatalog::from_json(include_str!(
-            "../../../config/manufacturer-catalog.json"
-        ))
-        .unwrap();
+        let catalog =
+            ValidatedCatalog::from_json(include_str!("../../../config/manufacturer-catalog.json"))
+                .unwrap();
         let raw_policy = WorkstationPolicy {
             schema_version: 1,
             workstation_id: "PC-TEST".into(),
@@ -613,9 +711,11 @@ mod tests {
         };
         let obs_code1 = observe(&make_snap(Some(1)), &policy, &catalog, &cap_no_setupapi);
         assert_eq!(obs_code1.devices[0].evidence, EvidenceLevel::PolicyOnly);
-        assert!(!obs_code1.devices[0]
-            .states
-            .contains(&ObservedState::WindowsInstallDenied));
+        assert!(
+            !obs_code1.devices[0]
+                .states
+                .contains(&ObservedState::WindowsInstallDenied)
+        );
 
         // Code 28 WITHOUT matching 0xE0000248 when SetupAPI log is readable => PolicyOnly.
         let cap_readable_empty = CapturedPolicy {
@@ -623,15 +723,82 @@ mod tests {
             ..cap_no_setupapi.clone()
         };
         let obs_unverified = observe(&make_snap(Some(28)), &policy, &catalog, &cap_readable_empty);
-        assert_eq!(obs_unverified.devices[0].evidence, EvidenceLevel::PolicyOnly);
+        assert_eq!(
+            obs_unverified.devices[0].evidence,
+            EvidenceLevel::PolicyOnly
+        );
         assert!(!obs_unverified.devices[0].setupapi_verified);
 
         // Code 28 WITH active 0xE0000248 on USB ancestor => InstallDenied + setupapi_verified.
         let obs_verified = observe(&make_snap(Some(28)), &policy, &catalog, &cap_no_setupapi);
-        assert_eq!(obs_verified.devices[0].evidence, EvidenceLevel::InstallDenied);
+        assert_eq!(
+            obs_verified.devices[0].evidence,
+            EvidenceLevel::InstallDenied
+        );
         assert!(obs_verified.devices[0].setupapi_verified);
-        assert!(obs_verified.devices[0]
-            .states
-            .contains(&ObservedState::WindowsInstallDenied));
+        assert!(
+            obs_verified.devices[0]
+                .states
+                .contains(&ObservedState::WindowsInstallDenied)
+        );
+
+        // Code 28 when SetupAPI log is NOT readable => NEVER InstallDenied.
+        let cap_unreadable = CapturedPolicy {
+            setupapi_log_readable: false,
+            setupapi_active_denials: vec![],
+            ..cap_no_setupapi.clone()
+        };
+        let obs_unreadable = observe(&make_snap(Some(28)), &policy, &catalog, &cap_unreadable);
+        assert_eq!(
+            obs_unreadable.devices[0].evidence,
+            EvidenceLevel::PolicyOnly
+        );
+        assert!(!obs_unreadable.devices[0].setupapi_verified);
+        assert!(
+            !obs_unreadable.devices[0]
+                .states
+                .contains(&ObservedState::WindowsInstallDenied)
+        );
+
+        // Code 28 with active disk service or mounted drive letter => NEVER InstallDenied.
+        let mut snap_active_service = make_snap(Some(28));
+        snap_active_service.devices[1].service = Some("disk".into());
+        let obs_active_service = observe(&snap_active_service, &policy, &catalog, &cap_no_setupapi);
+        assert_eq!(
+            obs_active_service.devices[0].evidence,
+            EvidenceLevel::PolicyOnly
+        );
+
+        let mut snap_drive_letter = make_snap(Some(28));
+        snap_drive_letter.devices[1].drive_letters = vec!["G:".into()];
+        snap_drive_letter.devices[1].volume_paths = vec![r"\\?\Volume{1111}\".into()];
+        let obs_drive_letter = observe(&snap_drive_letter, &policy, &catalog, &cap_no_setupapi);
+        assert_eq!(
+            obs_drive_letter.devices[0].evidence,
+            EvidenceLevel::PolicyOnly
+        );
+
+        // Correlated accessible sibling child (e.g., second LUN under same USB container) => NOT InstallDenied.
+        let mut snap_sibling_accessible = make_snap(Some(28));
+        snap_sibling_accessible.devices.push(DeviceRecord {
+            instance_id: r"SCSI\DISK&VEN_USB&PROD_SANDISK_LUN2\7&123&0&000001".into(),
+            class_guid: Some("{4d36e967-e325-11ce-bfc1-08002be10318}".into()),
+            class_name: Some("DiskDrive".into()),
+            enumerator: Some("SCSI".into()),
+            parent_instance_id: Some(r"USB\VID_0781&PID_55A3\0101".into()),
+            container_id: Some("{11111111-1111-1111-1111-111111111111}".into()),
+            service: Some("disk".into()),
+            drive_letters: vec!["G:".into()],
+            present: Some(true),
+            problem_code: None,
+            ..DeviceRecord::default()
+        });
+        let obs_sibling = observe(
+            &snap_sibling_accessible,
+            &policy,
+            &catalog,
+            &cap_no_setupapi,
+        );
+        assert_eq!(obs_sibling.devices[0].evidence, EvidenceLevel::PolicyOnly);
     }
 }

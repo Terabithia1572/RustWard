@@ -37,7 +37,8 @@ pub use compound_policy::{
     AuthoritativePolicyStatus, CandidateIdentifierView, CompiledWindowsPolicy, CompoundPolicyDiff,
     CompoundPolicyPlanView, ConfiguredIntention, DISK_DRIVE_CLASS_GUID, DeviceOutcomeStatus,
     IdentityCoverage, LocalizedText, ManufacturerPolicyView, ObservedWindowsPolicy,
-    WindowsPolicyStatus, compile_compound_policy, extract_observed_policy, validate_hardware_id,
+    WindowsPolicyStatus, compile_compound_policy, compile_compound_policy_with_capture,
+    extract_observed_policy, validate_hardware_id,
 };
 pub use device_install::DeviceInstallRestrictionProvider;
 

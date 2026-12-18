@@ -14,7 +14,7 @@ use rustward_core::catalog::{BrandIdentifier, IdentifierKind, Verification};
 use rustward_core::device::DeviceSnapshot;
 use rustward_core::policy_edit::{BulkManufacturerAction, ManufacturerInput};
 use rustward_enforcement::device_install::RESTRICTIONS_KEY;
-use rustward_enforcement::policy_inspect::CapturedPolicy;
+use rustward_enforcement::policy_inspect::{CapturedPolicy, SetupApiDenialRecord};
 use rustward_enforcement::policy_state::{PolicySnapshot, RegData};
 use rustward_ipc::messages::{
     AccessLevel, EventQuery, ExportFormat, Request, ResponseBody, SettingsView,
@@ -39,7 +39,28 @@ impl InventorySource for Inv {
 }
 
 #[derive(Clone)]
-struct Pol(Arc<Mutex<PolicySnapshot>>);
+struct Pol(
+    Arc<Mutex<PolicySnapshot>>,
+    Arc<Mutex<Vec<SetupApiDenialRecord>>>,
+);
+
+impl Pol {
+    fn set_denial(&self, instance_id: &str, active: bool) {
+        let upper = instance_id.to_ascii_uppercase();
+        let mut denials = self.1.lock().unwrap();
+        denials.retain(|r| !r.instance_id.eq_ignore_ascii_case(&upper));
+        if active {
+            denials.push(SetupApiDenialRecord {
+                instance_id: upper,
+                section_start: Some("2026/11/14 12:00:00.000".into()),
+                error_detail: Some(
+                    "Error 0xe0000248: The installation of this device is forbidden by system policy."
+                        .into(),
+                ),
+            });
+        }
+    }
+}
 
 impl PolicySource for Pol {
     fn capture(&self, now_ms: i64) -> Result<CapturedPolicy, String> {
@@ -48,6 +69,8 @@ impl PolicySource for Pol {
             captured_ms: now_ms,
             key_present: !values.values.is_empty(),
             values,
+            setupapi_log_readable: true,
+            setupapi_active_denials: self.1.lock().unwrap().clone(),
             ..CapturedPolicy::default()
         })
     }
@@ -171,7 +194,13 @@ impl GpoBackend for MockGpo {
         third_party_allows: &[String],
     ) -> Result<(), String> {
         *self.rollback_calls.lock().unwrap() += 1;
-        Self::write_entries(&self.pol, third_party_denies, third_party_allows, true);
+        Self::write_entries(&self.pol, third_party_denies, third_party_allows, false);
+        Ok(())
+    }
+
+    fn restore_policy_snapshot(&self, snapshot: &PolicySnapshot) -> Result<(), String> {
+        *self.rollback_calls.lock().unwrap() += 1;
+        *self.pol.lock().unwrap() = snapshot.clone();
         Ok(())
     }
 
@@ -249,8 +278,19 @@ fn harness(name: &str, auth_enforced: bool) -> Harness {
     let dir = TempDir::new(name);
     let db_path = dir.0.join("rustward.db");
     let clock = Arc::new(ManualClock::new(1_794_100_000_000));
-    let inv = Inv(Arc::new(Mutex::new(DeviceSnapshot::from_json(OBSERVED).unwrap())));
-    let pol = Pol(Arc::new(Mutex::new(PolicySnapshot::default())));
+    let mut initial_snap = DeviceSnapshot::from_json(OBSERVED).unwrap();
+    if let rustward_core::device::SnapshotSource::Live {
+        includes_non_present,
+        ..
+    } = &mut initial_snap.source
+    {
+        *includes_non_present = true;
+    }
+    let inv = Inv(Arc::new(Mutex::new(initial_snap)));
+    let pol = Pol(
+        Arc::new(Mutex::new(PolicySnapshot::default())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
     let gpo = Arc::new(MockGpo::new(Arc::clone(&pol.0)));
     let store = Store::open(&db_path, clock.clone()).unwrap();
     let service = AppService::new(
@@ -679,7 +719,11 @@ fn phase5_persistence_third_party_preservation_and_startup_reconcile() {
         })
         .collect();
     assert!(denies.contains(&third_party));
-    assert!(denies.iter().any(|s| s.to_ascii_uppercase().contains("KINGSTON")));
+    assert!(
+        denies
+            .iter()
+            .any(|s| s.to_ascii_uppercase().contains("KINGSTON"))
+    );
 
     // Subsequent reconcile with zero drift reports already_in_sync without extra GPO write.
     let calls_before = *h.gpo.apply_calls.lock().unwrap();
@@ -905,10 +949,9 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
         panic!();
     };
     assert!(
-        feed1
-            .items
-            .iter()
-            .any(|n| n.category == "deny_not_enforced_warning" && !n.title_tr.contains("Engellendi")),
+        feed1.items.iter().any(
+            |n| n.category == "deny_not_enforced_warning" && !n.title_tr.contains("Engellendi")
+        ),
         "unblocked denied device must emit honest warning, never 'Engellendi': {:?}",
         feed1.items
     );
@@ -925,14 +968,21 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
         )
         .unwrap();
     {
-        let mut s = h.inv.0.lock().unwrap();
-        let d = s
-            .devices
-            .iter_mut()
-            .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_KINGSTON"))
-            .unwrap();
-        d.present = Some(true);
-        d.problem_code = Some(28);
+        let id = {
+            let mut s = h.inv.0.lock().unwrap();
+            let d = s
+                .devices
+                .iter_mut()
+                .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_KINGSTON"))
+                .unwrap();
+            d.present = Some(true);
+            d.problem_code = Some(28);
+            d.service = None;
+            d.drive_letters.clear();
+            d.volume_paths.clear();
+            d.instance_id.clone()
+        };
+        h.pol.set_denial(&id, true);
     }
     h.service
         .handle_with_token(&Request::RefreshInventory, &identity(true), Some(&token))
@@ -983,7 +1033,42 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
     };
     assert!(feed3.items.is_empty());
 
-    // Dashboard now suppresses false "USB KORUMASI ETKİN DEĞİLDİR" / not-validated banner!
+    // While Kingston is denied but another policy-denied USB stick (VendorC) remains accessible,
+    // V1.2.1 MUST honestly report protection_partial (never verified) with a visible warning banner!
+    let ResponseBody::Dashboard(dash_partial) = h
+        .service
+        .handle_with_token(&Request::GetDashboard, &identity(true), Some(&token))
+        .unwrap()
+    else {
+        panic!();
+    };
+    assert_eq!(dash_partial.protection_category, "protection_partial");
+    assert!(!dash_partial.protection_verified);
+    assert!(dash_partial.not_validated_banner.is_some());
+    assert_eq!(dash_partial.verification.stage_code, "enforcement_partial");
+
+    // Once VendorC is also genuinely blocked by Windows (Code 28), Dashboard verifies full protection
+    // and suppresses the "not validated" banner!
+    {
+        let id = {
+            let mut s = h.inv.0.lock().unwrap();
+            let d = s
+                .devices
+                .iter_mut()
+                .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_VENDORC"))
+                .unwrap();
+            d.present = Some(true);
+            d.problem_code = Some(28);
+            d.service = None;
+            d.drive_letters.clear();
+            d.volume_paths.clear();
+            d.instance_id.clone()
+        };
+        h.pol.set_denial(&id, true);
+    }
+    h.service
+        .handle_with_token(&Request::RefreshInventory, &identity(true), Some(&token))
+        .unwrap();
     let ResponseBody::Dashboard(dash_active) = h
         .service
         .handle_with_token(&Request::GetDashboard, &identity(true), Some(&token))
@@ -993,13 +1078,10 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
     };
     assert_eq!(dash_active.not_validated_banner, None);
     assert!(dash_active.protection_verified);
-    assert!(
-        matches!(
-            dash_active.protection_category.as_str(),
-            "protection_active" | "protection_partial" | "policy_applied_no_target"
-        ),
-        "unexpected category: {}",
-        dash_active.protection_category
+    assert_eq!(dash_active.protection_category, "protection_active");
+    assert_eq!(
+        dash_active.verification.stage_code,
+        "device_enforcement_verified"
     );
 
     // Verify Audit chain, structured query, CSV export, and WTS attribution.
@@ -1081,10 +1163,7 @@ fn phase9_10_12_13_notifications_audit_wts_about_and_honest_dashboard() {
         panic!();
     };
     assert!(
-        amb_page
-            .events
-            .iter()
-            .all(|e| e.windows_user.is_none()),
+        amb_page.events.iter().all(|e| e.windows_user.is_none()),
         "ambiguous Windows user must never guess SYSTEM/wrong user"
     );
 

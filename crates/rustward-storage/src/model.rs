@@ -593,6 +593,9 @@ pub struct ApprovedPolicyRecord {
     pub allow_ids: Vec<String>,
     /// Pre-existing non-RustWard entries observed/preserved in Windows GPO.
     pub third_party_denies: Vec<String>,
+    /// Lossless JSON-encoded pre-RustWard `PolicySnapshot` subtree captured before apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_snapshot_json: Option<String>,
     /// Whether `DenyDeviceIDsRetroactive` was approved as enabled.
     pub retroactive: bool,
     /// Cached copy of auto-reconcile setting when saved.

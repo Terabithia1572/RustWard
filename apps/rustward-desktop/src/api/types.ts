@@ -362,6 +362,21 @@ export interface DashboardView {
   synthetic_data_present: boolean;
   /** Real Windows protection state (absent from older services). */
   windows_protection?: WindowsProtectionView;
+  verification?: VerificationStagesView;
+}
+
+export interface VerificationStagesView {
+  policy_planned: boolean;
+  policy_written: boolean;
+  policy_readback_ok: boolean;
+  device_enforcement_verified: boolean;
+  enforcement_partial_or_unverified: boolean;
+  external_denial_observed?: boolean;
+  stage_code: string;
+  verified_denied_devices: number;
+  unverified_or_accessible_denied_devices: number;
+  summary_tr: string;
+  summary_en: string;
 }
 
 /** Protection state derived only from real Windows evidence. */
@@ -384,6 +399,7 @@ export interface WindowsProtectionView {
   automated_apply_available: boolean;
   summary?: StorageSummaryView;
   blockers?: ProtectionBlockerView[];
+  verification?: VerificationStagesView;
 }
 
 export interface StorageSummaryView {
@@ -1094,7 +1110,10 @@ export interface CompoundPolicyPlanView {
   safety_checklist: string[];
   can_apply: boolean;
   blocker_reason?: TextTrEn | null;
+  os_supported?: boolean;
+  os_support_reason?: string | null;
   is_applied: boolean;
+  verification?: VerificationStagesView;
 }
 
 // ---- V1.1 Enterprise Security, Auth, Bulk Actions & Audited Operations ----

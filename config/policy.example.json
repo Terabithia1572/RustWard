@@ -3,7 +3,7 @@
   "workstation_id": "PC-01",
   "policy_version": 1,
   "mode": "dry_run",
-  "catalog_version": "2026.11.12-v1.0.0",
+  "catalog_version": "2026.11.16-v1.2.3",
   "allowed_brands": [
     { "brand_id": "sandisk", "enabled": true, "note": "Target: ALLOW (verified on USBSTOR & UASP media)" },
     { "brand_id": "tubitak", "enabled": true, "note": "Unverified encrypted USB profile; devices are denied until identifiers are verified" }

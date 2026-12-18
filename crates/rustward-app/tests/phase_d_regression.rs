@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use rustward_app::{
-    default_policy_state, AppConfig, AppService, BackendKind, EmptyInventory, FixtureInventory,
-    InventorySource, PolicySource,
+    AppConfig, AppService, BackendKind, EmptyInventory, FixtureInventory, InventorySource,
+    PolicySource, default_policy_state,
 };
 use rustward_core::catalog::{BrandIdentifier, IdentifierKind, UsbIdsRegistry, Verification};
 use rustward_core::ids::validate_storage_hardware_id;
@@ -106,7 +106,8 @@ fn fixture_service() -> AppService {
         true,
         None,
     );
-    s.handle(&Request::LoadSyntheticInventory, &admin()).unwrap();
+    s.handle(&Request::LoadSyntheticInventory, &admin())
+        .unwrap();
     s
 }
 
@@ -118,7 +119,15 @@ fn get_compound_plan(s: &AppService) -> CompoundPolicyPlanView {
 }
 
 fn get_devices(s: &AppService) -> Vec<DeviceView> {
-    match s.handle(&Request::ListDevices { include_absent: true }, &admin()).unwrap() {
+    match s
+        .handle(
+            &Request::ListDevices {
+                include_absent: true,
+            },
+            &admin(),
+        )
+        .unwrap()
+    {
         ResponseBody::Devices(d) => d,
         other => panic!("expected Devices, got {other:?}"),
     }
@@ -130,7 +139,10 @@ fn get_devices(s: &AppService) -> Vec<DeviceView> {
 #[test]
 fn scenario_01_parse_standard_usb_ids_file_snapshot() {
     let registry = UsbIdsRegistry::bundled();
-    assert!(registry.len() >= 50, "bundled registry must have 50+ vendors");
+    assert!(
+        registry.len() >= 50,
+        "bundled registry must have 50+ vendors"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -139,10 +151,14 @@ fn scenario_01_parse_standard_usb_ids_file_snapshot() {
 #[test]
 fn scenario_02_search_by_vendor_id() {
     let registry = UsbIdsRegistry::bundled();
-    let kingston = registry.lookup_vid(0x0951).expect("VID 0951 Kingston must exist");
+    let kingston = registry
+        .lookup_vid(0x0951)
+        .expect("VID 0951 Kingston must exist");
     assert!(kingston.to_lowercase().contains("kingston"));
 
-    let sandisk = registry.lookup_vid(0x0781).expect("VID 0781 SanDisk must exist");
+    let sandisk = registry
+        .lookup_vid(0x0781)
+        .expect("VID 0781 SanDisk must exist");
     assert!(sandisk.to_lowercase().contains("sandisk"));
 }
 
@@ -153,7 +169,10 @@ fn scenario_02_search_by_vendor_id() {
 fn scenario_03_search_by_vendor_name_substring() {
     let registry = UsbIdsRegistry::bundled();
     let results = registry.search("Kingston");
-    assert!(!results.is_empty(), "searching Kingston must return matches");
+    assert!(
+        !results.is_empty(),
+        "searching Kingston must return matches"
+    );
     assert!(results.iter().any(|v| v.vid == 0x0951));
 }
 
@@ -204,21 +223,27 @@ fn scenario_05_add_brand_from_catalog_without_duplicate() {
 #[test]
 fn scenario_06_reject_duplicate_brand_addition() {
     let s = fixture_service();
-    let err = s.handle(
-        &Request::AddManufacturer {
-            input: ManufacturerInput {
-                id: Some("kingston".into()),
-                display_name: "Kingston Duplicate".into(),
-                aliases: vec![],
-                identifiers: vec![],
-                notes: None,
+    let err = s
+        .handle(
+            &Request::AddManufacturer {
+                input: ManufacturerInput {
+                    id: Some("kingston".into()),
+                    display_name: "Kingston Duplicate".into(),
+                    aliases: vec![],
+                    identifiers: vec![],
+                    notes: None,
+                },
+                allowed: true,
+                expected_policy_version: 1,
             },
-            allowed: true,
-            expected_policy_version: 1,
-        },
-        &admin(),
-    ).unwrap_err();
-    assert_eq!(err.code, ErrorCode::Conflict, "duplicate brand must fail with Conflict");
+            &admin(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        ErrorCode::Conflict,
+        "duplicate brand must fail with Conflict"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -246,7 +271,10 @@ fn scenario_07_add_custom_brand_with_non_empty_identifiers() {
         },
         &admin(),
     );
-    assert!(res.is_ok(), "adding custom brand with non-empty identifiers must succeed");
+    assert!(
+        res.is_ok(),
+        "adding custom brand with non-empty identifiers must succeed"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -278,13 +306,16 @@ fn scenario_08_save_custom_brand_and_reload_across_restart() {
                 expected_policy_version: 1,
             },
             &admin(),
-        ).unwrap();
+        )
+        .unwrap();
     }
     // Reopen service from same SQLite file
     let store2 = Store::open(&db, clock.clone()).unwrap();
     let s2 = service_with(store2, clock, Box::new(EmptyInventory), true, None);
     let resp = s2.handle(&Request::ListManufacturers, &admin()).unwrap();
-    let ResponseBody::Manufacturers(m) = resp else { panic!() };
+    let ResponseBody::Manufacturers(m) = resp else {
+        panic!()
+    };
     let found = m.manufacturers.iter().find(|b| b.id == "persistent-brand");
     assert!(found.is_some(), "custom brand must survive restart");
     let b = found.unwrap();
@@ -299,7 +330,10 @@ fn scenario_08_save_custom_brand_and_reload_across_restart() {
 fn scenario_09_additive_deny_1_brand_1_device_both_written() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
     // Deny Corsair brand (has enforceable InquiryVendor in catalog)
@@ -310,7 +344,8 @@ fn scenario_09_additive_deny_1_brand_1_device_both_written() {
             expected_policy_version: 1,
         },
         &admin(),
-    ).unwrap();
+    )
+    .unwrap();
 
     // Add device override deny
     s.handle(
@@ -320,16 +355,23 @@ fn scenario_09_additive_deny_1_brand_1_device_both_written() {
             retroactive: true,
         },
         &admin(),
-    ).unwrap();
+    )
+    .unwrap();
 
     // Check compound policy plan
     let plan = get_compound_plan(&s);
     assert!(
-        plan.compiled.deny_hardware_ids.iter().any(|id: &String| id.to_ascii_uppercase().contains("CORSAIR")),
+        plan.compiled
+            .deny_hardware_ids
+            .iter()
+            .any(|id: &String| id.to_ascii_uppercase().contains("CORSAIR")),
         "Corsair hardware ID must be in deny list"
     );
     assert!(
-        plan.compiled.deny_hardware_ids.iter().any(|id: &String| id.to_ascii_uppercase().contains("KINGSTON")),
+        plan.compiled
+            .deny_hardware_ids
+            .iter()
+            .any(|id: &String| id.to_ascii_uppercase().contains("KINGSTON")),
         "Kingston hardware ID must be in deny list via device override"
     );
     assert!(
@@ -345,18 +387,45 @@ fn scenario_09_additive_deny_1_brand_1_device_both_written() {
 fn scenario_10_additive_deny_2_brands_1_device_3_distinct_targets() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
     // Deny VendorC (Kingston is already denied in baseline policy)
-    s.handle(&Request::SetManufacturerDenied { id: "vendorc".into(), denied: true, expected_policy_version: 1 }, &admin()).unwrap();
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(dev_key), retroactive: true }, &admin()).unwrap();
+    s.handle(
+        &Request::SetManufacturerDenied {
+            id: "vendorc".into(),
+            denied: true,
+            expected_policy_version: 1,
+        },
+        &admin(),
+    )
+    .unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(dev_key),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
 
     let plan = get_compound_plan(&s);
     assert!(plan.compiled.deny_hardware_ids.len() >= 2);
-    let m_denied = plan.manufacturers.iter().filter(|m| m.configured_intention == ConfiguredIntention::ExplicitDeny).count();
+    let m_denied = plan
+        .manufacturers
+        .iter()
+        .filter(|m| m.configured_intention == ConfiguredIntention::ExplicitDeny)
+        .count();
     assert!(m_denied >= 2, "at least 2 brands must be explicitly denied");
-    assert_eq!(plan.device_overrides.len(), 1, "1 device override must be present");
+    assert_eq!(
+        plan.device_overrides.len(),
+        1,
+        "1 device override must be present"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -366,18 +435,52 @@ fn scenario_10_additive_deny_2_brands_1_device_3_distinct_targets() {
 fn scenario_11_additive_deny_2_devices_from_different_brands() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let k_dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
-    let s_dev = devices.iter().find(|d| d.vendor.as_deref() == Some("SanDisk")).unwrap();
+    let k_dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
+    let s_dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("SanDisk"))
+        .unwrap();
     let k_key = k_dev.device_key.clone();
     let s_key = s_dev.device_key.clone();
 
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(k_key), retroactive: true }, &admin()).unwrap();
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(s_key), retroactive: true }, &admin()).unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(k_key),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(s_key),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
 
     let plan = get_compound_plan(&s);
-    assert_eq!(plan.device_overrides.len(), 2, "both device overrides must be present");
-    assert!(plan.device_overrides.iter().any(|d| d.hardware_id.contains("Kingston")));
-    assert!(plan.device_overrides.iter().any(|d| d.hardware_id.contains("SanDisk")));
+    assert_eq!(
+        plan.device_overrides.len(),
+        2,
+        "both device overrides must be present"
+    );
+    assert!(
+        plan.device_overrides
+            .iter()
+            .any(|d| d.hardware_id.contains("Kingston"))
+    );
+    assert!(
+        plan.device_overrides
+            .iter()
+            .any(|d| d.hardware_id.contains("SanDisk"))
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -387,19 +490,49 @@ fn scenario_11_additive_deny_2_devices_from_different_brands() {
 fn scenario_12_removing_device_deny_preserves_all_manufacturer_rules() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
     // Kingston brand is already denied in baseline policy. Apply device block:
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(dev_key.clone()), retroactive: true }, &admin()).unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(dev_key.clone()),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
 
     // Now unblock device
-    s.handle(&Request::RestoreDevicePolicy { session_id: None, device_key: Some(dev_key) }, &admin()).unwrap();
+    s.handle(
+        &Request::RestoreDevicePolicy {
+            session_id: None,
+            device_key: Some(dev_key),
+        },
+        &admin(),
+    )
+    .unwrap();
 
     let plan = get_compound_plan(&s);
-    assert_eq!(plan.device_overrides.len(), 0, "device override must be removed");
-    let m = plan.manufacturers.iter().find(|m| m.brand_id == "kingston").unwrap();
-    assert_eq!(m.configured_intention, ConfiguredIntention::ExplicitDeny, "manufacturer deny rule must be preserved");
+    assert_eq!(
+        plan.device_overrides.len(),
+        0,
+        "device override must be removed"
+    );
+    let m = plan
+        .manufacturers
+        .iter()
+        .find(|m| m.brand_id == "kingston")
+        .unwrap();
+    assert_eq!(
+        m.configured_intention,
+        ConfiguredIntention::ExplicitDeny,
+        "manufacturer deny rule must be preserved"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -409,17 +542,40 @@ fn scenario_12_removing_device_deny_preserves_all_manufacturer_rules() {
 fn scenario_13_removing_manufacturer_deny_preserves_device_deny_rules() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
     // Apply device block (version 1 -> 2)
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(dev_key), retroactive: true }, &admin()).unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(dev_key),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
 
     // Change manufacturer to allowed (version 2 -> 3)
-    s.handle(&Request::SetManufacturerAllowed { id: "kingston".into(), allowed: true, expected_policy_version: 2 }, &admin()).unwrap();
+    s.handle(
+        &Request::SetManufacturerAllowed {
+            id: "kingston".into(),
+            allowed: true,
+            expected_policy_version: 2,
+        },
+        &admin(),
+    )
+    .unwrap();
 
     let plan = get_compound_plan(&s);
-    assert_eq!(plan.device_overrides.len(), 1, "device override must still be preserved");
+    assert_eq!(
+        plan.device_overrides.len(),
+        1,
+        "device override must still be preserved"
+    );
     assert!(plan.device_overrides[0].denied);
 }
 
@@ -433,7 +589,10 @@ fn scenario_14_system_disk_nvme_never_added_to_deny_rules() {
     assert!(res.is_err(), "NVMe hardware ID must be rejected");
 
     let pci_nvme = "PCI\\VEN_15B7&DEV_5006&SUBSYS_500615B7";
-    assert!(validate_storage_hardware_id(pci_nvme).is_err(), "PCI NVMe must be rejected");
+    assert!(
+        validate_storage_hardware_id(pci_nvme).is_err(),
+        "PCI NVMe must be rejected"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -442,10 +601,16 @@ fn scenario_14_system_disk_nvme_never_added_to_deny_rules() {
 #[test]
 fn scenario_15_input_devices_hid_never_added_to_deny_rules() {
     let kbd_id = "HID\\VID_046D&PID_C31C&MI_00";
-    assert!(validate_storage_hardware_id(kbd_id).is_err(), "Keyboard HID must be rejected");
+    assert!(
+        validate_storage_hardware_id(kbd_id).is_err(),
+        "Keyboard HID must be rejected"
+    );
 
     let mouse_id = "HID\\VID_046D&PID_C077";
-    assert!(validate_storage_hardware_id(mouse_id).is_err(), "Mouse HID must be rejected");
+    assert!(
+        validate_storage_hardware_id(mouse_id).is_err(),
+        "Mouse HID must be rejected"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -455,16 +620,39 @@ fn scenario_15_input_devices_hid_never_added_to_deny_rules() {
 fn scenario_16_no_administrative_session_conflict_on_sequential_device_blocks() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let k_dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
-    let s_dev = devices.iter().find(|d| d.vendor.as_deref() == Some("SanDisk")).unwrap();
+    let k_dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
+    let s_dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("SanDisk"))
+        .unwrap();
     let k_key = k_dev.device_key.clone();
     let s_key = s_dev.device_key.clone();
 
-    let res1 = s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(k_key), retroactive: true }, &admin());
+    let res1 = s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(k_key),
+            retroactive: true,
+        },
+        &admin(),
+    );
     assert!(res1.is_ok(), "first block must succeed");
 
-    let res2 = s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(s_key), retroactive: true }, &admin());
-    assert!(res2.is_ok(), "sequential block must succeed without session conflict");
+    let res2 = s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(s_key),
+            retroactive: true,
+        },
+        &admin(),
+    );
+    assert!(
+        res2.is_ok(),
+        "sequential block must succeed without session conflict"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -474,7 +662,10 @@ fn scenario_16_no_administrative_session_conflict_on_sequential_device_blocks() 
 fn scenario_17_single_device_block_supersedes_stale_session_without_error() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
     // Prepare a legacy guided session
@@ -488,8 +679,18 @@ fn scenario_17_single_device_block_supersedes_stale_session_without_error() {
     assert!(prep.is_ok(), "prepare session must succeed");
 
     // Direct additive block supersedes the prepared session without Conflict
-    let res = s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(dev_key), retroactive: true }, &admin());
-    assert!(res.is_ok(), "direct block must supersede prepared session without error");
+    let res = s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(dev_key),
+            retroactive: true,
+        },
+        &admin(),
+    );
+    assert!(
+        res.is_ok(),
+        "direct block must supersede prepared session without error"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -500,11 +701,22 @@ fn scenario_18_additive_device_block_updates_compound_policy_revision() {
     let s = fixture_service();
     let devices = get_devices(&s);
     // SanDisk is allowed in baseline policy, so blocking it adds an override and alters compiled deny list
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("SanDisk")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("SanDisk"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
     let plan1 = get_compound_plan(&s);
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(dev_key), retroactive: true }, &admin()).unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(dev_key),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
     let plan2 = get_compound_plan(&s);
 
     assert_ne!(
@@ -521,15 +733,37 @@ fn scenario_18_additive_device_block_updates_compound_policy_revision() {
 fn scenario_19_full_rollback_restores_empty_or_baseline_state() {
     let s = fixture_service();
     let devices = get_devices(&s);
-    let dev = devices.iter().find(|d| d.vendor.as_deref() == Some("Kingston")).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d.vendor.as_deref() == Some("Kingston"))
+        .unwrap();
     let dev_key = dev.device_key.clone();
 
-    s.handle(&Request::ApplyDeviceBlock { session_id: None, device_key: Some(dev_key.clone()), retroactive: true }, &admin()).unwrap();
+    s.handle(
+        &Request::ApplyDeviceBlock {
+            session_id: None,
+            device_key: Some(dev_key.clone()),
+            retroactive: true,
+        },
+        &admin(),
+    )
+    .unwrap();
     assert_eq!(get_compound_plan(&s).device_overrides.len(), 1);
 
-    s.handle(&Request::RestoreDevicePolicy { session_id: None, device_key: Some(dev_key) }, &admin()).unwrap();
+    s.handle(
+        &Request::RestoreDevicePolicy {
+            session_id: None,
+            device_key: Some(dev_key),
+        },
+        &admin(),
+    )
+    .unwrap();
     let plan = get_compound_plan(&s);
-    assert_eq!(plan.device_overrides.len(), 0, "device overrides must be empty after rollback");
+    assert_eq!(
+        plan.device_overrides.len(),
+        0,
+        "device overrides must be empty after rollback"
+    );
 }
 
 // -----------------------------------------------------------------------------
@@ -540,17 +774,61 @@ fn scenario_20_preserves_all_existing_phase_c_hotfix_test_cases() {
     let s = fixture_service();
 
     // 1. Kingston Deny is active in baseline; set Corsair to Denied
-    s.handle(&Request::SetManufacturerDenied { id: "corsair".into(), denied: true, expected_policy_version: 1 }, &admin()).unwrap();
+    s.handle(
+        &Request::SetManufacturerDenied {
+            id: "corsair".into(),
+            denied: true,
+            expected_policy_version: 1,
+        },
+        &admin(),
+    )
+    .unwrap();
     let plan = get_compound_plan(&s);
-    assert!(!plan.compiled.deny_hardware_ids.contains(&"USBSTOR\\GenDisk".to_string()), "must NEVER contain generic ID");
-    assert!(plan.compiled.deny_hardware_ids.iter().any(|id: &String| id.to_ascii_uppercase().contains("KINGSTON")));
-    assert!(plan.compiled.deny_hardware_ids.iter().any(|id: &String| id.to_ascii_uppercase().contains("CORSAIR")));
+    assert!(
+        !plan
+            .compiled
+            .deny_hardware_ids
+            .contains(&"USBSTOR\\GenDisk".to_string()),
+        "must NEVER contain generic ID"
+    );
+    assert!(
+        plan.compiled
+            .deny_hardware_ids
+            .iter()
+            .any(|id: &String| id.to_ascii_uppercase().contains("KINGSTON"))
+    );
+    assert!(
+        plan.compiled
+            .deny_hardware_ids
+            .iter()
+            .any(|id: &String| id.to_ascii_uppercase().contains("CORSAIR"))
+    );
 
     // 2. Transition Corsair to Allowed
-    s.handle(&Request::SetManufacturerAllowed { id: "corsair".into(), allowed: true, expected_policy_version: 2 }, &admin()).unwrap();
+    s.handle(
+        &Request::SetManufacturerAllowed {
+            id: "corsair".into(),
+            allowed: true,
+            expected_policy_version: 2,
+        },
+        &admin(),
+    )
+    .unwrap();
     let plan2 = get_compound_plan(&s);
     // Kingston remains in deny list
-    assert!(plan2.compiled.deny_hardware_ids.iter().any(|id: &String| id.to_ascii_uppercase().contains("KINGSTON")));
+    assert!(
+        plan2
+            .compiled
+            .deny_hardware_ids
+            .iter()
+            .any(|id: &String| id.to_ascii_uppercase().contains("KINGSTON"))
+    );
     // Corsair removed from deny list
-    assert!(!plan2.compiled.deny_hardware_ids.iter().any(|id: &String| id.to_ascii_uppercase().contains("CORSAIR")));
+    assert!(
+        !plan2
+            .compiled
+            .deny_hardware_ids
+            .iter()
+            .any(|id: &String| id.to_ascii_uppercase().contains("CORSAIR"))
+    );
 }

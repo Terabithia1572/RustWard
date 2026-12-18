@@ -40,7 +40,9 @@ use rustward_core::policy_edit::{
     EditError, PolicyEdit, PolicyState, apply_edit, combined_warnings,
 };
 use rustward_core::report::utc_date;
-use rustward_enforcement::compound_policy::{AuthoritativePolicyStatus, compile_compound_policy};
+use rustward_enforcement::compound_policy::{
+    AuthoritativePolicyStatus, compile_compound_policy_with_capture,
+};
 use rustward_enforcement::{
     DeviceInstallRestrictionProvider, EnforcementProvider, EnvironmentFacts, PlanInputs,
 };
@@ -593,7 +595,12 @@ fn settings_from(v: &SettingsView) -> Result<AppSettings, IpcError> {
 }
 
 fn event_filter(q: &EventQuery) -> Result<EventFilter, IpcError> {
-    let min_severity = match q.min_severity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let min_severity = match q
+        .min_severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(s) => Some(
             Severity::parse(s)
                 .ok_or_else(|| IpcError::new(ErrorCode::InvalidRequest, "invalid min_severity"))?,
@@ -1540,13 +1547,13 @@ impl AppService {
                         policy_revision.as_deref(),
                         Some(eff_dec),
                         Some("simulated"),
-                        Some((
-                            "reason",
-                            serde_json::json!(json_code(&dec.reason, "code")),
-                        )),
+                        Some(("reason", serde_json::json!(json_code(&dec.reason, "code")))),
                     );
                     if let Some(obj) = det.as_object_mut() {
-                        obj.insert("verdict".into(), serde_json::json!(verdict_code(dec.verdict)));
+                        obj.insert(
+                            "verdict".into(),
+                            serde_json::json!(verdict_code(dec.verdict)),
+                        );
                         obj.insert("summary_tr".into(), serde_json::json!(e.summary_tr));
                     }
                     event(
@@ -1857,14 +1864,20 @@ impl AppService {
         let warnings_tr = Self::warnings_tr(v, &names);
         let snap = g.last.as_ref();
         let snap_devices: &[DeviceRecord] = snap.map_or(&[], |s| s.devices.as_slice());
-        let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
         let prev_retro = g
             .store
             .approved_policy()
             .ok()
             .flatten()
             .is_none_or(|a| a.retroactive);
-        let plan = compile_compound_policy(&v.policy, &v.catalog, snap_devices, snapshot_ref, prev_retro);
+        let plan = compile_compound_policy_with_capture(
+            &v.policy,
+            &v.catalog,
+            snap_devices,
+            captured.as_ref().ok(),
+            prev_retro,
+            snap.is_none_or(guided::snapshot_includes_non_present),
+        );
         let candidates_by_brand: HashMap<
             String,
             Vec<rustward_enforcement::compound_policy::CandidateIdentifierView>,
@@ -1940,11 +1953,12 @@ impl AppService {
                 }
             })
             .collect();
-        let authoritative_status = if captured.is_err() && plan.status == AuthoritativePolicyStatus::NotConfigured {
-            AuthoritativePolicyStatus::Error
-        } else {
-            plan.status
-        };
+        let authoritative_status =
+            if captured.is_err() && plan.status == AuthoritativePolicyStatus::NotConfigured {
+                AuthoritativePolicyStatus::Error
+            } else {
+                plan.status
+            };
         ManufacturersView {
             workstation_id: v.state.policy.workstation_id.clone(),
             policy_version: v.version,
@@ -2024,13 +2038,14 @@ impl AppService {
         let verified_denied_keys = self.verified_denied_keys(g, &captured);
         let compound_plan = validated.as_ref().map(|v| {
             let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-            let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
-            rustward_enforcement::compound_policy::compile_compound_policy(
+            let retro_setting = Self::effective_retroactive(g);
+            compile_compound_policy_with_capture(
                 &v.policy,
                 &v.catalog,
                 &snap.devices,
-                snapshot_ref,
-                true,
+                captured.as_ref().ok(),
+                retro_setting,
+                guided::snapshot_includes_non_present(&snap),
             )
         });
         let windows_protection = self.windows_protection(g, captured)?;
@@ -2086,6 +2101,7 @@ impl AppService {
             pending_policy_apply: prot.pending_policy_apply,
             approved_policy_version: prot.approved_policy_version,
             startup_reconcile_status: g.startup_reconcile_status.clone(),
+            verification: prot.verification,
         })
     }
 
@@ -2523,11 +2539,9 @@ impl Handler for AppService {
             Request::ChangePassword {
                 current_password,
                 new_password,
-            } => self.change_operator_password(
-                session_ctx.as_ref(),
-                current_password,
-                new_password,
-            ),
+            } => {
+                self.change_operator_password(session_ctx.as_ref(), current_password, new_password)
+            }
             Request::ResetPasswordWithRecovery {
                 username,
                 recovery_key,
@@ -3008,9 +3022,7 @@ impl Handler for AppService {
                     self.rollback_compound_policy_direct(identity, actor_override.as_deref())?;
                 Ok(ResponseBody::CompoundPolicyPlan(Box::new(plan)))
             }
-            Request::RecoverDevice { device_key } => {
-                self.recover_device(device_key, identity)
-            }
+            Request::RecoverDevice { device_key } => self.recover_device(device_key, identity),
             Request::SetWorkstationId {
                 workstation_id,
                 expected_policy_version,

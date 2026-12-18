@@ -65,7 +65,7 @@ mod imp {
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::{
         IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-        STORAGE_DEVICE_NUMBER, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+        STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
         StorageDeviceProperty,
     };
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -212,7 +212,8 @@ mod imp {
             )
         };
         let bus_type = if ok_bus != 0
-            && usize::try_from(bytes).unwrap_or(0) >= std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>()
+            && usize::try_from(bytes).unwrap_or(0)
+                >= std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>()
         {
             // SAFETY: `bytes >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()` and `buf` is 512 bytes.
             let desc = unsafe { &*(buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>()) };
@@ -283,7 +284,8 @@ mod imp {
                     break;
                 }
                 let slice = &drives_buf[idx..=end];
-                let drive = String::from_utf16_lossy(&slice[..slice.len() - 1]).to_ascii_uppercase();
+                let drive =
+                    String::from_utf16_lossy(&slice[..slice.len() - 1]).to_ascii_uppercase();
                 // SAFETY: `slice` ends at `drives_buf[end] == 0`, so `slice.as_ptr()` is NUL-terminated.
                 let dtype = unsafe { GetDriveTypeW(slice.as_ptr()) };
                 if (dtype == DRIVE_FIXED || dtype == DRIVE_REMOVABLE)
@@ -338,7 +340,8 @@ mod imp {
                                 .position(|&c| c == 0)
                                 .map(|q| p + q)
                                 .unwrap_or(mp_buf.len());
-                            let mount = String::from_utf16_lossy(&mp_buf[p..mend]).to_ascii_uppercase();
+                            let mount =
+                                String::from_utf16_lossy(&mp_buf[p..mend]).to_ascii_uppercase();
                             if !mount.is_empty() {
                                 if sys_drive.as_deref() == Some(mount.as_str()) {
                                     system_disks.insert(disk_num);
@@ -429,11 +432,15 @@ mod imp {
                 continue;
             }
             let mut detail_buf = vec![0u8; req_size as usize];
-            let cb_detail = u32::try_from(std::mem::size_of::<SpDeviceInterfaceDetailDataWHeader>()).unwrap_or(8);
+            let cb_detail =
+                u32::try_from(std::mem::size_of::<SpDeviceInterfaceDetailDataWHeader>())
+                    .unwrap_or(8);
             // SAFETY: detail_buf starts with SpDeviceInterfaceDetailDataWHeader (DWORD cbSize).
             unsafe {
-                (*(detail_buf.as_mut_ptr().cast::<SpDeviceInterfaceDetailDataWHeader>())).cbSize =
-                    cb_detail;
+                (*(detail_buf
+                    .as_mut_ptr()
+                    .cast::<SpDeviceInterfaceDetailDataWHeader>()))
+                .cbSize = cb_detail;
             }
             let mut dev_info = SpDevinfoData {
                 cbSize: u32::try_from(std::mem::size_of::<SpDevinfoData>()).unwrap_or(32),
@@ -468,7 +475,10 @@ mod imp {
                     (req_size as usize - 4) / 2,
                 )
             };
-            let end = u16_slice.iter().position(|&c| c == 0).unwrap_or(u16_slice.len());
+            let end = u16_slice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(u16_slice.len());
             let mut path_w = u16_slice[..end].to_vec();
             path_w.push(0);
 
@@ -539,8 +549,17 @@ mod tests {
         let src = include_str!("volume_reader.rs");
         // Verify outside this test module nothing requests write/delete access.
         let code = src.split("#[cfg(test)]").next().unwrap();
-        for forbidden in ["GENERIC_WRITE", "GENERIC_READ", "FILE_WRITE_DATA", "DeleteFile", "WriteFile"] {
-            assert!(!code.contains(forbidden), "volume_reader must never use {forbidden}");
+        for forbidden in [
+            "GENERIC_WRITE",
+            "GENERIC_READ",
+            "FILE_WRITE_DATA",
+            "DeleteFile",
+            "WriteFile",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "volume_reader must never use {forbidden}"
+            );
         }
     }
 }

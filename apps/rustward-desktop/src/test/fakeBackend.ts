@@ -1074,6 +1074,7 @@ export function fakeBackend(init: Partial<FakeState> = {}): { backend: Backend; 
       }
       case "apply_allowlist_selection": {
         checkVersion(r.expected_policy_version);
+        state.retroactive = r.retroactive;
         const allowSet = new Set(r.allowed_brand_ids);
         let updated = 0;
         for (const m of state.manufacturers) {

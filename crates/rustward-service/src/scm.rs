@@ -80,6 +80,7 @@ fn run_service_inner(ctx: ServiceContext) -> Result<(), String> {
     // Reconcile the persisted approved policy against Windows GPO on startup
     // so clean reboots or external drift restore active USB protections.
     let _ = app.reconcile_startup();
+    let _ = app.refresh_inventory();
     ctx.report_running();
     runtime.run(None, None);
     // Join the pipe threads (in-flight requests are answered first); an

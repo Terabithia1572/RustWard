@@ -773,6 +773,7 @@ export const en: Record<TKey, string> = {
   "dash.cat.protection_active": "GPO Restriction Active & Verified",
   "dash.cat.policy_applied_no_target": "GPO Policy Applied (No Target Connected)",
   "dash.cat.protection_partial": "Partial Enforcement / Sync Pending",
+  "dash.cat.external_denial_observed": "External Windows Denial Observed (Not Enforced by RustWard)",
   "dash.cat.pending_apply": "Changes Pending Apply to Windows",
   "dash.cat.protection_inactive": "Windows USB Restriction Policy Inactive",
 
@@ -830,4 +831,12 @@ export const en: Record<TKey, string> = {
   "devices.driveLetters": "Drive",
   "devices.busType": "Bus",
   "devices.systemDiskProtected": "System Disk (Excluded)",
+  "verification.title": "5-Stage Verification Status",
+  "verification.stage.planned": "1. Policy Planned",
+  "verification.stage.written": "2. GPO Written",
+  "verification.stage.readback": "3. Read Back OK",
+  "verification.stage.deviceVerified": "4. Device Denial Verified",
+  "verification.stage.partialOrUnverified": "5. Partial / Unverified",
+  "verification.stage.externalDenial": "External Windows Denial (Outside RustWard)",
+  "verification.counts": "Verified: {verified} · Unverified / Accessible: {unverified}",
 };

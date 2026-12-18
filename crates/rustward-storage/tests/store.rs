@@ -1352,6 +1352,7 @@ fn approved_policy_round_trip_and_tamper_detection() {
         deny_ids: vec!["USB\\VID_0951&PID_1666".into()],
         allow_ids: vec!["USB\\VID_0781&PID_55A3".into()],
         third_party_denies: vec!["PCI\\VEN_1234".into()],
+        baseline_snapshot_json: Some("{\"values\":[]}".into()),
         retroactive: true,
         auto_reconcile: true,
         approved_by: "secadmin".into(),
@@ -1360,7 +1361,16 @@ fn approved_policy_round_trip_and_tamper_detection() {
     s.save_approved_policy(&rec).unwrap();
     assert_eq!(s.approved_policy().unwrap().unwrap(), rec);
 
-    // Tamper detection
+    // Tamper detection (both deny_ids_json and baseline_snapshot_json)
+    s.connection_for_tests()
+        .execute(
+            "UPDATE approved_compound_policy SET baseline_snapshot_json = '{}' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    assert!(s.approved_policy().is_err());
+
+    s.save_approved_policy(&rec).unwrap();
     s.connection_for_tests()
         .execute(
             "UPDATE approved_compound_policy SET deny_ids_json = '[]' WHERE id = 1",
@@ -1393,9 +1403,10 @@ fn operator_auth_lockout_role_deletion_and_recovery_lifecycle() {
     assert!(s.has_any_users().unwrap());
 
     // Cannot create a second initial admin once setup is completed.
-    assert!(s
-        .create_initial_admin("second", "Second", &admin_hash, &sealed)
-        .is_err());
+    assert!(
+        s.create_initial_admin("second", "Second", &admin_hash, &sealed)
+            .is_err()
+    );
 
     // Cannot delete the last admin.
     assert!(s.delete_app_user("secadmin", "secadmin").is_err());
@@ -1463,4 +1474,143 @@ fn operator_auth_lockout_role_deletion_and_recovery_lifecycle() {
         s.verify_chain().unwrap(),
         ChainStatus::Intact { .. }
     ));
+}
+
+#[test]
+fn catalog_upgrade_from_v1_0_0_to_v1_2_3_preserves_custom_brands_and_verified_identifiers() {
+    use rustward_core::catalog::{
+        BrandEntry, BrandIdentifier, IdentifierKind, ManufacturerCatalog, Verification,
+    };
+    use rustward_core::policy::{BrandRule, PolicyMode, WorkstationPolicy};
+
+    let clk = Arc::new(ManualClock::new(1_795_000_000_000));
+    let mut store = Store::open_in_memory(clk).unwrap();
+
+    let latest_catalog: ManufacturerCatalog =
+        serde_json::from_str(include_str!("../../../config/manufacturer-catalog.json")).unwrap();
+    let latest_policy: WorkstationPolicy =
+        serde_json::from_str(include_str!("../../../config/policy.example.json")).unwrap();
+    let latest_state = PolicyState {
+        catalog: latest_catalog.clone(),
+        policy: latest_policy,
+    };
+
+    // Build a legacy v1.0.0 DB state containing:
+    // - old catalog_version ("2026.11.12-v1.0.0") without UASP SanDisk entry
+    // - an operator-verified Samsung identifier (`LabVerified`)
+    // - a custom identifier added to `sandisk`
+    // - a custom brand ("acme-corp")
+    let mut old_catalog = latest_catalog;
+    old_catalog.catalog_version = "2026.11.12-v1.0.0".into();
+    let sandisk = old_catalog
+        .brands
+        .iter_mut()
+        .find(|b| b.id == "sandisk")
+        .unwrap();
+    sandisk.identifiers.retain(|i| !i.value.contains("3.2Gen1"));
+    sandisk.identifiers.push(BrandIdentifier {
+        kind: IdentifierKind::HardwareId,
+        value: "USBSTOR\\DiskSanDisk_CustomLabModel___1.00".into(),
+        verification: Verification::LabVerified,
+        source: "operator custom model".into(),
+    });
+    let samsung = old_catalog
+        .brands
+        .iter_mut()
+        .find(|b| b.id == "samsung")
+        .unwrap();
+    for ident in &mut samsung.identifiers {
+        ident.verification = Verification::LabVerified;
+        ident.source = "verified in customer lab".into();
+    }
+    old_catalog.brands.push(BrandEntry {
+        id: "acme-corp".into(),
+        display_name: "Acme Corp".into(),
+        aliases: vec!["Acme".into()],
+        identifiers: vec![BrandIdentifier {
+            kind: IdentifierKind::InquiryVendor,
+            value: "AcmeCorp".into(),
+            verification: Verification::LabVerified,
+            source: "custom corporate token".into(),
+        }],
+        ..BrandEntry::default()
+    });
+
+    let old_policy = WorkstationPolicy {
+        schema_version: 1,
+        workstation_id: "PC-UPG".into(),
+        policy_version: 5,
+        mode: PolicyMode::DryRun,
+        enforcement_mode: rustward_core::policy::PolicyEnforcementMode::DefaultDeny,
+        catalog_version: "2026.11.12-v1.0.0".into(),
+        allowed_brands: vec![BrandRule {
+            brand_id: "samsung".into(),
+            enabled: true,
+            note: None,
+        }],
+        denied_brands: vec![],
+        denied_devices: vec![],
+        allowed_devices: vec![],
+    };
+    let initial = PolicyState {
+        catalog: old_catalog,
+        policy: old_policy,
+    };
+    initial.validate().unwrap();
+    store.initialize_policy(&initial, "installer").unwrap();
+
+    let upgraded = store
+        .sync_catalog_if_outdated(&latest_state, "startup")
+        .unwrap();
+    assert!(upgraded);
+
+    let after = store.active_policy().unwrap().unwrap();
+    assert_eq!(after.state.catalog.catalog_version, "2026.11.16-v1.2.3");
+    assert_eq!(after.state.policy.policy_version, 6);
+
+    // Custom brand preserved
+    assert!(
+        after
+            .state
+            .catalog
+            .brands
+            .iter()
+            .any(|b| b.id == "acme-corp")
+    );
+
+    // SanDisk received new official UASP identifier AND kept custom operator identifier
+    let after_sandisk = after
+        .state
+        .catalog
+        .brands
+        .iter()
+        .find(|b| b.id == "sandisk")
+        .unwrap();
+    assert!(
+        after_sandisk
+            .identifiers
+            .iter()
+            .any(|i| i.value.contains("3.2Gen1"))
+    );
+    assert!(
+        after_sandisk
+            .identifiers
+            .iter()
+            .any(|i| i.value == "USBSTOR\\DiskSanDisk_CustomLabModel___1.00")
+    );
+
+    // Samsung kept LabVerified upgrade instead of being downgraded to VendorDocumented
+    let after_samsung = after
+        .state
+        .catalog
+        .brands
+        .iter()
+        .find(|b| b.id == "samsung")
+        .unwrap();
+    assert!(
+        after_samsung
+            .identifiers
+            .iter()
+            .all(|i| i.verification == Verification::LabVerified)
+    );
 }

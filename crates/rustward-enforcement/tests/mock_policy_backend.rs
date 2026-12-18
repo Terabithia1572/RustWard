@@ -115,6 +115,7 @@ fn baselines() -> Vec<PolicySnapshot> {
                 RegData::Other {
                     reg_type: 3,
                     bytes: 16,
+                    raw_bytes: Vec::new(),
                 },
             ),
     ]

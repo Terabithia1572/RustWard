@@ -13,8 +13,8 @@ use std::ptr;
 
 #[cfg(windows)]
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW, WTSActive, WTSDomainName,
-    WTSEnumerateSessionsW, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+    WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW, WTSActive, WTSDomainName, WTSEnumerateSessionsW,
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
 };
 
 /// One interactive or console Windows session discovered via WTS.
@@ -121,9 +121,8 @@ pub fn enumerate_interactive_sessions() -> Result<Vec<InteractiveSession>, Strin
         let mut raw: *mut WTS_SESSION_INFOW = ptr::null_mut();
         let mut count: u32 = 0;
         // SAFETY: Read-only enumeration against current local server; memory freed by `WtsBuffer`.
-        let ok = unsafe {
-            WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut raw, &mut count)
-        };
+        let ok =
+            unsafe { WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut raw, &mut count) };
         let _guard = WtsBuffer(raw.cast());
         if ok == 0 {
             return Err("WTSEnumerateSessionsW failed".to_owned());

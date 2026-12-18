@@ -12,7 +12,7 @@ use rustward_app::{
 };
 use rustward_core::device::DeviceSnapshot;
 use rustward_enforcement::device_install::RESTRICTIONS_KEY;
-use rustward_enforcement::policy_inspect::CapturedPolicy;
+use rustward_enforcement::policy_inspect::{CapturedPolicy, SetupApiDenialRecord};
 use rustward_enforcement::policy_state::{PolicySnapshot, RegData};
 use rustward_ipc::messages::{
     AccessLevel, EnforcementSessionView, EventQuery, Request, ResponseBody,
@@ -38,7 +38,27 @@ impl InventorySource for Inv {
 }
 
 #[derive(Clone)]
-struct Pol(Arc<Mutex<PolicySnapshot>>);
+struct Pol(
+    Arc<Mutex<PolicySnapshot>>,
+    Arc<Mutex<Vec<SetupApiDenialRecord>>>,
+);
+impl Pol {
+    fn set_denial(&self, instance_id: &str, active: bool) {
+        let upper = instance_id.to_ascii_uppercase();
+        let mut denials = self.1.lock().unwrap();
+        denials.retain(|r| !r.instance_id.eq_ignore_ascii_case(&upper));
+        if active {
+            denials.push(SetupApiDenialRecord {
+                instance_id: upper,
+                section_start: Some("2026/11/14 12:00:00.000".into()),
+                error_detail: Some(
+                    "Error 0xe0000248: The installation of this device is forbidden by system policy."
+                        .into(),
+                ),
+            });
+        }
+    }
+}
 impl PolicySource for Pol {
     fn capture(&self, now_ms: i64) -> Result<CapturedPolicy, String> {
         let values = self.0.lock().unwrap().clone();
@@ -46,6 +66,8 @@ impl PolicySource for Pol {
             captured_ms: now_ms,
             key_present: !values.values.is_empty(),
             values,
+            setupapi_log_readable: true,
+            setupapi_active_denials: self.1.lock().unwrap().clone(),
             ..CapturedPolicy::default()
         })
     }
@@ -80,7 +102,10 @@ fn rig() -> Rig {
     let inv = Inv(Arc::new(Mutex::new(
         DeviceSnapshot::from_json(OBSERVED).unwrap(),
     )));
-    let pol = Pol(Arc::new(Mutex::new(PolicySnapshot::default())));
+    let pol = Pol(
+        Arc::new(Mutex::new(PolicySnapshot::default())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
     let s = AppService::new(
         Store::open_in_memory(clock.clone()).unwrap(),
         clock,
@@ -125,14 +150,24 @@ impl Rig {
         }
     }
     fn kingston(&self, problem: Option<u32>) {
-        let mut s = self.inv.0.lock().unwrap();
-        let d = s
-            .devices
-            .iter_mut()
-            .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_KINGSTON"))
-            .unwrap();
-        d.problem_code = problem;
-        drop(s);
+        let id = {
+            let mut s = self.inv.0.lock().unwrap();
+            let d = s
+                .devices
+                .iter_mut()
+                .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_KINGSTON"))
+                .unwrap();
+            d.problem_code = problem;
+            if problem == Some(28) {
+                d.service = None;
+                d.drive_letters.clear();
+                d.volume_paths.clear();
+            } else {
+                d.service = Some("disk".into());
+            }
+            d.instance_id.clone()
+        };
+        self.pol.set_denial(&id, problem == Some(28));
         self.ok(Request::RefreshInventory);
     }
     fn set_policy(&self, p: PolicySnapshot) {
@@ -449,7 +484,9 @@ fn every_user_facing_backend_text_has_a_turkish_rendering() {
     for x in &m.manufacturers {
         assert_turkish("manufacturer issues", &x.issues_tr);
     }
-    assert!(m.warnings_tr.iter().any(|w| w.starts_with("Encrypted USB Storage (Unverified) için uygulanabilir donanım kimliği bulunamadı.")));
+    assert!(m.warnings_tr.iter().any(|w| w.starts_with(
+        "Encrypted USB Storage (Unverified) için uygulanabilir donanım kimliği bulunamadı."
+    )));
     assert!(
         m.warnings_tr.iter().any(|w| w
             == "SanDisk markasının donanım kimlikleri henüz gerçek cihaz üzerinde doğrulanmadı.")

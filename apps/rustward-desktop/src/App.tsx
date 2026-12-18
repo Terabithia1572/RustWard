@@ -84,8 +84,12 @@ function Shell({
   const dashRes = useResource((api) => api.dashboard(), `shell-dash-${epoch}`);
   const d = dashRes.data;
   const cat = d?.protection_category;
-  const gpoVerified = d?.protection_verified === true || cat === "protection_active" || cat === "policy_applied_no_target";
-  const gpoPartial = !gpoVerified && cat === "protection_partial";
+  const gpoVerified = d?.protection_verified === true && (cat === undefined || cat === "protection_active");
+  const gpoPartial =
+    !gpoVerified &&
+    (cat === "protection_partial" ||
+      cat === "policy_applied_no_target" ||
+      cat === "external_denial_observed");
   const isReadOnly = Boolean(auth?.auth_enforced && auth.authenticated && auth.current_user?.role === "read_only");
 
   return (
@@ -127,11 +131,9 @@ function Shell({
             <Cpu className="size-3.5" aria-hidden />
           )}
           {gpoVerified
-            ? cat === "policy_applied_no_target"
-              ? t("dash.cat.policy_applied_no_target")
-              : "GPO Koruma Etkin"
-            : gpoPartial
-              ? t("dash.cat.protection_partial")
+            ? "GPO Koruma Etkin"
+            : gpoPartial && cat
+              ? t(`dash.cat.${cat}` as never)
               : `${t("badge.simulated")} · ${t("badge.notVerified")}`}
         </div>
       </nav>
@@ -147,14 +149,14 @@ function Shell({
             {lang !== "tr" && <span className="font-normal opacity-90">({t("banner.notActivated")})</span>}
           </div>
         )}
-        {gpoPartial && (
+        {gpoPartial && cat && (
           <div
             role="status"
             data-testid="partial-protection-banner"
             className="sticky top-0 z-10 flex items-center gap-2 border-b border-cyan-300 bg-cyan-50 px-6 py-2 text-sm font-semibold text-cyan-950 dark:border-cyan-800 dark:bg-cyan-950 dark:text-cyan-100"
           >
             <ShieldAlert className="size-4 shrink-0" aria-hidden />
-            {t("dash.cat.protection_partial")}
+            {t(`dash.cat.${cat}` as never)}
           </div>
         )}
         <ConnectionBar />

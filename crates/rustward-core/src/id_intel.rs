@@ -115,10 +115,7 @@ pub fn is_generic_storage_identifier(value: &str) -> bool {
     }
 
     // SCSI / USBSTOR IDs that collapse to an empty or purely generic INQUIRY vendor.
-    let collapsed: String = upper
-        .chars()
-        .filter(|c| *c != '_' && *c != ' ')
-        .collect();
+    let collapsed: String = upper.chars().filter(|c| *c != '_' && *c != ' ').collect();
     if collapsed.is_empty()
         || matches!(
             collapsed.as_str(),
@@ -143,10 +140,7 @@ pub fn is_generic_storage_identifier(value: &str) -> bool {
 
     // Check INQUIRY vendor portion if formatted as `<NS>\<Type><Vendor>...`
     if let Some(parsed) = parse_inquiry_identity(&[trimmed.to_owned()]) {
-        let vendor_norm = parsed
-            .vendor_display()
-            .trim()
-            .to_ascii_lowercase();
+        let vendor_norm = parsed.vendor_display().trim().to_ascii_lowercase();
         if matches!(
             vendor_norm.as_str(),
             "" | "usb"
@@ -217,7 +211,8 @@ pub fn classify_candidate_string(raw: &str) -> ClassifiedIdentifier {
             generic: true,
             enforceable: false,
             reason: Some(
-                "Genel depolama/sınıf kimliği asla izin veya marka ret kuralına alınmaz.".to_owned(),
+                "Genel depolama/sınıf kimliği asla izin veya marka ret kuralına alınmaz."
+                    .to_owned(),
             ),
         };
     }
@@ -230,7 +225,10 @@ pub fn classify_candidate_string(raw: &str) -> ClassifiedIdentifier {
             category: IdentifierCategory::DeviceInstanceId,
             generic: false,
             enforceable: false,
-            reason: Some("Örnek kimliği (Instance ID) yalnızca belirli aygıt örneğine uygulanabilir.".to_owned()),
+            reason: Some(
+                "Örnek kimliği (Instance ID) yalnızca belirli aygıt örneğine uygulanabilir."
+                    .to_owned(),
+            ),
         };
     }
 
@@ -247,7 +245,10 @@ pub fn classify_candidate_string(raw: &str) -> ClassifiedIdentifier {
             generic: false,
             enforceable: !has_wildcard && trimmed.len() >= 10 && trimmed.is_ascii(),
             reason: if has_wildcard {
-                Some("Joker karakter (* / ?) içeren kalıp donanım kimliği olarak kullanılamaz.".to_owned())
+                Some(
+                    "Joker karakter (* / ?) içeren kalıp donanım kimliği olarak kullanılamaz."
+                        .to_owned(),
+                )
             } else {
                 None
             },
@@ -382,8 +383,8 @@ mod tests {
             "USBSTOR\\TUBITAK_SIR_Secure_Flash0",
             "TUBITAK_SIR_Secure_Flash0",
             "USBSTOR\\Gen Disk",
-            "gisa",
-            "pola",
+            "GISA",
+            "POLA",
             "Gen Disk",
         ];
 
@@ -393,13 +394,31 @@ mod tests {
             .collect();
 
         // Exact string preservation check (never replace internal spaces with underscores)
-        assert_eq!(classified[0].raw_value, "USBSTOR\\Disk TUBITAK SIR_Secure_Flash0100");
-        assert_eq!(classified[1].raw_value, "USBSTOR\\Disk TUBITAK SIR Secure_Flash");
+        assert_eq!(
+            classified[0].raw_value,
+            "USBSTOR\\Disk TUBITAK SIR_Secure_Flash0100"
+        );
+        assert_eq!(
+            classified[1].raw_value,
+            "USBSTOR\\Disk TUBITAK SIR Secure_Flash"
+        );
         assert_eq!(classified[2].raw_value, "USBSTOR\\Disk TUBITAK");
-        assert_eq!(classified[0].category, IdentifierCategory::VendorSpecificHardwareId);
-        assert_eq!(classified[1].category, IdentifierCategory::VendorSpecificHardwareId);
-        assert_eq!(classified[2].category, IdentifierCategory::VendorSpecificHardwareId);
-        assert_eq!(classified[3].category, IdentifierCategory::VendorSpecificHardwareId);
+        assert_eq!(
+            classified[0].category,
+            IdentifierCategory::VendorSpecificHardwareId
+        );
+        assert_eq!(
+            classified[1].category,
+            IdentifierCategory::VendorSpecificHardwareId
+        );
+        assert_eq!(
+            classified[2].category,
+            IdentifierCategory::VendorSpecificHardwareId
+        );
+        assert_eq!(
+            classified[3].category,
+            IdentifierCategory::VendorSpecificHardwareId
+        );
 
         assert_eq!(classified[4].category, IdentifierCategory::CompatibleId);
         assert!(!classified[4].enforceable);
@@ -434,8 +453,14 @@ mod tests {
             "USB\\Class_08*",
             "USB\\VID_0781&PID_55A3*",
         ] {
-            assert!(is_generic_storage_identifier(bad), "{bad} must be flagged generic/unsafe");
-            assert!(!is_enforceable_hardware_id(bad), "{bad} must not be enforceable");
+            assert!(
+                is_generic_storage_identifier(bad),
+                "{bad} must be flagged generic/unsafe"
+            );
+            assert!(
+                !is_enforceable_hardware_id(bad),
+                "{bad} must not be enforceable"
+            );
         }
 
         // Real SanDisk UASP & Kingston & VendorC Hardware IDs pass
@@ -449,8 +474,14 @@ mod tests {
             "USB\\VID_0781&PID_55A3",
             "USB\\VID_346D&PID_5678",
         ] {
-            assert!(!is_generic_storage_identifier(good), "{good} must not be generic");
-            assert!(is_enforceable_hardware_id(good), "{good} must be enforceable");
+            assert!(
+                !is_generic_storage_identifier(good),
+                "{good} must not be generic"
+            );
+            assert!(
+                is_enforceable_hardware_id(good),
+                "{good} must be enforceable"
+            );
         }
     }
 }

@@ -42,10 +42,10 @@ pub mod device_notify;
 pub mod event_log;
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub mod policy_reader;
+pub mod gpo_writer;
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub mod gpo_writer;
+pub mod policy_reader;
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod service_host;
@@ -67,11 +67,13 @@ pub fn capture_device_install_policy(
             .sections
             .iter()
             .filter(|s| log.has_active_policy_denial(&s.instance_id).is_some())
-            .map(|s| rustward_enforcement::policy_inspect::SetupApiDenialRecord {
-                instance_id: s.instance_id.clone(),
-                section_start: s.section_start.clone(),
-                error_detail: s.error_detail.clone(),
-            })
+            .map(
+                |s| rustward_enforcement::policy_inspect::SetupApiDenialRecord {
+                    instance_id: s.instance_id.clone(),
+                    section_start: s.section_start.clone(),
+                    error_detail: s.error_detail.clone(),
+                },
+            )
             .collect();
         Ok(captured)
     }

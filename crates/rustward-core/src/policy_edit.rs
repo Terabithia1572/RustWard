@@ -791,12 +791,14 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
             };
             let already_matches = match action {
                 BulkManufacturerAction::AllowAll => {
-                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultAllow
+                    current.policy.enforcement_mode
+                        == crate::policy::PolicyEnforcementMode::DefaultAllow
                         && current.policy.denied_brands.is_empty()
                         && already_active_in(&current.policy.allowed_brands)
                 }
                 BulkManufacturerAction::ExplicitDenyAll => {
-                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                    current.policy.enforcement_mode
+                        == crate::policy::PolicyEnforcementMode::DefaultDeny
                         && current.policy.allowed_brands.is_empty()
                         && already_active_in(&current.policy.denied_brands)
                 }
@@ -805,11 +807,13 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
                         && current.policy.denied_brands.is_empty()
                 }
                 BulkManufacturerAction::DefaultDenySelected => {
-                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                    current.policy.enforcement_mode
+                        == crate::policy::PolicyEnforcementMode::DefaultDeny
                         && current.policy.allowed_brands.iter().all(|r| r.enabled)
                 }
                 BulkManufacturerAction::BlockUnknownDevices => {
-                    current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                    current.policy.enforcement_mode
+                        == crate::policy::PolicyEnforcementMode::DefaultDeny
                 }
             };
             if already_matches {
@@ -837,12 +841,14 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
             };
             match action {
                 BulkManufacturerAction::AllowAll => {
-                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultAllow;
+                    next.policy.enforcement_mode =
+                        crate::policy::PolicyEnforcementMode::DefaultAllow;
                     next.policy.allowed_brands = build_rules();
                     next.policy.denied_brands.clear();
                 }
                 BulkManufacturerAction::ExplicitDenyAll => {
-                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
+                    next.policy.enforcement_mode =
+                        crate::policy::PolicyEnforcementMode::DefaultDeny;
                     next.policy.allowed_brands.clear();
                     next.policy.denied_brands = build_rules();
                 }
@@ -851,14 +857,20 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
                     next.policy.denied_brands.clear();
                 }
                 BulkManufacturerAction::DefaultDenySelected => {
-                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
+                    next.policy.enforcement_mode =
+                        crate::policy::PolicyEnforcementMode::DefaultDeny;
                     next.policy.allowed_brands.retain(|r| r.enabled);
                     next.policy.denied_brands.retain(|d| {
-                        !next.policy.allowed_brands.iter().any(|a| a.brand_id == d.brand_id)
+                        !next
+                            .policy
+                            .allowed_brands
+                            .iter()
+                            .any(|a| a.brand_id == d.brand_id)
                     });
                 }
                 BulkManufacturerAction::BlockUnknownDevices => {
-                    next.policy.enforcement_mode = crate::policy::PolicyEnforcementMode::DefaultDeny;
+                    next.policy.enforcement_mode =
+                        crate::policy::PolicyEnforcementMode::DefaultDeny;
                 }
             }
             String::new()
@@ -902,7 +914,8 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
                 })
                 .collect();
             let same_allows = current.policy.allowed_brands == new_allows
-                && current.policy.enforcement_mode == crate::policy::PolicyEnforcementMode::DefaultDeny
+                && current.policy.enforcement_mode
+                    == crate::policy::PolicyEnforcementMode::DefaultDeny
                 && !current
                     .policy
                     .denied_brands
@@ -1051,7 +1064,10 @@ pub fn apply_edit(current: &PolicyState, edit: &PolicyEdit) -> Result<EditOutcom
             format!("enforcement mode set to {:?}", mode)
         }
         PolicyEdit::ApplyAllowlistSelection { brand_ids } => {
-            format!("allowlist updated to {} selected manufacturer(s) in default-deny mode", brand_ids.len())
+            format!(
+                "allowlist updated to {} selected manufacturer(s) in default-deny mode",
+                brand_ids.len()
+            )
         }
         PolicyEdit::VerifyBrandHardwareId { hardware_id, .. } => {
             format!("verified hardware ID {hardware_id:?} promoted for {brand_id:?}")
@@ -1255,7 +1271,7 @@ mod tests {
         assert_eq!(out.state.policy.policy_version, 2);
         assert_eq!(
             out.state.catalog.catalog_version,
-            "2026.11.12-v1.0.0+local.1"
+            format!("{}+local.1", s.catalog.catalog_version)
         );
         assert_eq!(
             out.state.policy.catalog_version,
@@ -1541,7 +1557,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out1.state.policy.policy_version, s.policy.policy_version + 1);
+        assert_eq!(
+            out1.state.policy.policy_version,
+            s.policy.policy_version + 1
+        );
         assert!(out1.validated.policy.device_denied(hwid));
         assert!(out1.change.summary.contains("restricted"));
 
@@ -1568,7 +1587,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out2.state.policy.policy_version, out1.state.policy.policy_version + 1);
+        assert_eq!(
+            out2.state.policy.policy_version,
+            out1.state.policy.policy_version + 1
+        );
         assert!(!out2.validated.policy.device_denied(hwid));
         assert!(out2.change.summary.contains("removed"));
     }
@@ -1613,12 +1635,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out_deny.state.policy.policy_version, s.policy.policy_version + 1);
+        assert_eq!(
+            out_deny.state.policy.policy_version,
+            s.policy.policy_version + 1
+        );
         assert_eq!(out_deny.state.policy.denied_brands.len(), total_brands);
         assert!(out_deny.state.policy.allowed_brands.is_empty());
         assert_eq!(out_deny.state.catalog, expected_catalog);
-        assert_eq!(out_deny.state.policy.denied_devices, expected_denied_devices);
-        assert_eq!(out_deny.state.policy.allowed_devices, expected_allowed_devices);
+        assert_eq!(
+            out_deny.state.policy.denied_devices,
+            expected_denied_devices
+        );
+        assert_eq!(
+            out_deny.state.policy.allowed_devices,
+            expected_allowed_devices
+        );
         assert_eq!(out_deny.change.action, "bulk_manufacturers_changed");
 
         // Repeating ExplicitDenyAll produces NoChange.
@@ -1646,10 +1677,23 @@ mod tests {
         );
         assert_eq!(out_allow.state.policy.allowed_brands.len(), total_brands);
         assert!(out_allow.state.policy.denied_brands.is_empty());
-        assert!(out_allow.state.policy.allowed_brands.iter().all(|r| r.enabled));
+        assert!(
+            out_allow
+                .state
+                .policy
+                .allowed_brands
+                .iter()
+                .all(|r| r.enabled)
+        );
         assert_eq!(out_allow.state.catalog, expected_catalog);
-        assert_eq!(out_allow.state.policy.denied_devices, expected_denied_devices);
-        assert_eq!(out_allow.state.policy.allowed_devices, expected_allowed_devices);
+        assert_eq!(
+            out_allow.state.policy.denied_devices,
+            expected_denied_devices
+        );
+        assert_eq!(
+            out_allow.state.policy.allowed_devices,
+            expected_allowed_devices
+        );
 
         // 3. UnconfiguredAll clears both brand allow and brand deny rules, keeping overrides & catalog.
         let out_clear = apply_edit(
@@ -1666,7 +1710,13 @@ mod tests {
         assert!(out_clear.state.policy.allowed_brands.is_empty());
         assert!(out_clear.state.policy.denied_brands.is_empty());
         assert_eq!(out_clear.state.catalog, expected_catalog);
-        assert_eq!(out_clear.state.policy.denied_devices, expected_denied_devices);
-        assert_eq!(out_clear.state.policy.allowed_devices, expected_allowed_devices);
+        assert_eq!(
+            out_clear.state.policy.denied_devices,
+            expected_denied_devices
+        );
+        assert_eq!(
+            out_clear.state.policy.allowed_devices,
+            expected_allowed_devices
+        );
     }
 }

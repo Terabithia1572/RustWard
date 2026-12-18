@@ -119,9 +119,7 @@ impl AppService {
                 _ => false,
             };
             let masked = mask_instance_id(&d.instance_id);
-            if policy_ok
-                && d.evidence == EvidenceLevel::InstallDenied
-                && d.problem_code == Some(28)
+            if policy_ok && d.evidence == EvidenceLevel::InstallDenied && d.problem_code == Some(28)
             {
                 let (list, entry) = rule_of(&d);
                 // One verified denial episode per Problem Code 28 + SetupAPI evidence.

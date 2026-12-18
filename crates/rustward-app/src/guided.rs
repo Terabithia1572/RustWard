@@ -19,11 +19,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustward_core::classify::{DeviceCategory, classify};
-use rustward_core::device::{DeviceRecord, DeviceSnapshot, SnapshotIndex};
+use rustward_core::device::{DeviceRecord, SnapshotIndex};
 use rustward_enforcement::checklist::{device_deny_checklist, planned_deny_policy};
 use rustward_enforcement::compound_policy::{
-    AuthoritativePolicyStatus, CompiledWindowsPolicy, CompoundPolicyPlanView, ObservedWindowsPolicy,
-    compile_compound_policy, extract_observed_policy, is_generic_storage_id, validate_hardware_id,
+    AuthoritativePolicyStatus, CompiledWindowsPolicy, CompoundPolicyPlanView,
+    ObservedWindowsPolicy, compile_compound_policy_with_capture, extract_observed_policy,
+    is_generic_storage_id, validate_hardware_id,
 };
 use rustward_enforcement::device_install::RESTRICTIONS_KEY;
 use rustward_enforcement::observer::EvidenceLevel;
@@ -82,7 +83,9 @@ pub fn normalize(p: &PolicySnapshot) -> BTreeMap<String, String> {
                     RegData::Dword(v) => v.to_string(),
                     RegData::Sz(s) => s.clone(),
                     RegData::MultiSz(v) => v.join("|"),
-                    RegData::Other { reg_type, bytes } => format!("type {reg_type}, {bytes} bytes"),
+                    RegData::Other {
+                        reg_type, bytes, ..
+                    } => format!("type {reg_type}, {bytes} bytes"),
                 };
                 out.insert(name, v);
             }
@@ -205,19 +208,20 @@ impl GpoCompoundSpec {
         third_party_denies: &[String],
         third_party_allows: &[String],
     ) -> Self {
+        let allow_instance_ids = normalized_uppercase_set(&compiled.allow_instance_ids, &[]);
+        let deny_instance_ids = normalized_uppercase_set(&compiled.deny_instance_ids, &[]);
+        let allow_device_ids =
+            normalized_uppercase_set(&compiled.allow_hardware_ids, third_party_allows);
+        let deny_device_ids =
+            normalized_uppercase_set(&compiled.deny_hardware_ids, third_party_denies);
         Self {
-            allow_instance_ids: normalized_uppercase_set(&compiled.allow_instance_ids, &[]),
-            deny_instance_ids: normalized_uppercase_set(&compiled.deny_instance_ids, &[]),
-            deny_instance_ids_retroactive: compiled.deny_instance_ids_retroactive,
-            allow_device_ids: normalized_uppercase_set(
-                &compiled.allow_hardware_ids,
-                third_party_allows,
-            ),
-            deny_device_ids: normalized_uppercase_set(
-                &compiled.deny_hardware_ids,
-                third_party_denies,
-            ),
-            deny_device_ids_retroactive: compiled.retroactive,
+            deny_instance_ids_retroactive: compiled.deny_instance_ids_retroactive
+                && !deny_instance_ids.is_empty(),
+            deny_device_ids_retroactive: compiled.retroactive && !deny_device_ids.is_empty(),
+            allow_instance_ids,
+            deny_instance_ids,
+            allow_device_ids,
+            deny_device_ids,
             deny_device_classes: normalized_uppercase_set(&compiled.deny_device_classes, &[]),
             deny_device_classes_retroactive: false,
             layered: compiled.layered,
@@ -228,13 +232,16 @@ impl GpoCompoundSpec {
     /// for transactional rollback when an apply or readback verification fails.
     #[must_use]
     pub fn from_observed(obs: &ObservedWindowsPolicy) -> Self {
+        let deny_instance_ids = normalized_uppercase_set(&obs.active_deny_instances, &[]);
+        let deny_device_ids = normalized_uppercase_set(&obs.active_denies, &[]);
         Self {
+            deny_instance_ids_retroactive: obs.deny_instance_ids_retroactive
+                && !deny_instance_ids.is_empty(),
+            deny_device_ids_retroactive: obs.retroactive && !deny_device_ids.is_empty(),
             allow_instance_ids: normalized_uppercase_set(&obs.active_allow_instances, &[]),
-            deny_instance_ids: normalized_uppercase_set(&obs.active_deny_instances, &[]),
-            deny_instance_ids_retroactive: obs.deny_instance_ids_retroactive,
+            deny_instance_ids,
             allow_device_ids: normalized_uppercase_set(&obs.active_allows, &[]),
-            deny_device_ids: normalized_uppercase_set(&obs.active_denies, &[]),
-            deny_device_ids_retroactive: obs.retroactive,
+            deny_device_ids,
             deny_device_classes: normalized_uppercase_set(&obs.active_deny_classes, &[]),
             deny_device_classes_retroactive: false,
             layered: obs.layered,
@@ -265,6 +272,9 @@ pub trait GpoBackend: Send + Sync {
         third_party_denies: &[String],
         third_party_allows: &[String],
     ) -> Result<(), String>;
+    /// Losslessly restores the exact registry values and value types under
+    /// `DeviceInstall\Restrictions` from a previously captured `PolicySnapshot`.
+    fn restore_policy_snapshot(&self, snapshot: &PolicySnapshot) -> Result<(), String>;
     /// Triggers targeted Win32 PnP restart for a verified USB-backed storage devnode.
     fn restart_usb_storage_device_instance(
         &self,
@@ -334,6 +344,18 @@ impl GpoBackend for RealWindowsGpoBackend {
         }
     }
 
+    fn restore_policy_snapshot(&self, snapshot: &PolicySnapshot) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            rustward_windows::gpo_writer::GpoPolicyWriter::restore_policy_snapshot(snapshot)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = snapshot;
+            Err("Local Group Policy operations require Windows".into())
+        }
+    }
+
     fn restart_usb_storage_device_instance(
         &self,
         instance_id: &str,
@@ -370,7 +392,8 @@ fn is_rustward_managed_entry(
     entry: &str,
     plan: &CompoundPolicyPlanView,
     previous_approved: Option<&ApprovedPolicyRecord>,
-    v: &super::Validated,
+    policy: &rustward_core::policy::ValidatedPolicy,
+    catalog: &rustward_core::catalog::ValidatedCatalog,
 ) -> bool {
     if is_generic_storage_id(entry) {
         return true;
@@ -401,7 +424,7 @@ fn is_rustward_managed_entry(
     {
         return true;
     }
-    let inner_policy = v.policy.policy();
+    let inner_policy = policy.policy();
     if inner_policy
         .denied_devices
         .iter()
@@ -419,7 +442,7 @@ fn is_rustward_managed_entry(
         return true;
     }
     if upper.starts_with("USB\\") {
-        return v.catalog.catalog().brands.iter().any(|b| {
+        return catalog.catalog().brands.iter().any(|b| {
             b.identifiers.iter().any(|i| {
                 let val = i.value.trim().to_ascii_uppercase();
                 !val.is_empty()
@@ -443,7 +466,8 @@ fn collect_preserved_third_party_entries(
     observed: Option<&ObservedWindowsPolicy>,
     plan: &CompoundPolicyPlanView,
     previous_approved: Option<&ApprovedPolicyRecord>,
-    v: &super::Validated,
+    policy: &rustward_core::policy::ValidatedPolicy,
+    catalog: &rustward_core::catalog::ValidatedCatalog,
 ) -> (Vec<String>, Vec<String>) {
     let mut denies = BTreeSet::new();
     let mut allows = BTreeSet::new();
@@ -451,13 +475,17 @@ fn collect_preserved_third_party_entries(
     if let Some(obs) = observed {
         for entry in &obs.active_denies {
             let trimmed = entry.trim();
-            if !trimmed.is_empty() && !is_rustward_managed_entry(trimmed, plan, previous_approved, v) {
+            if !trimmed.is_empty()
+                && !is_rustward_managed_entry(trimmed, plan, previous_approved, policy, catalog)
+            {
                 denies.insert(trimmed.to_ascii_uppercase());
             }
         }
         for entry in &obs.active_allows {
             let trimmed = entry.trim();
-            if !trimmed.is_empty() && !is_rustward_managed_entry(trimmed, plan, previous_approved, v) {
+            if !trimmed.is_empty()
+                && !is_rustward_managed_entry(trimmed, plan, previous_approved, policy, catalog)
+            {
                 allows.insert(trimmed.to_ascii_uppercase());
             }
         }
@@ -534,69 +562,138 @@ fn resolve_usb_restart_targets(dev: &DeviceRecord, index: &SnapshotIndex<'_>) ->
     targets
 }
 
-fn collect_usb_recovery_targets(
-    snap: &DeviceSnapshot,
-    plan: &CompoundPolicyPlanView,
-    target_key: Option<&str>,
-) -> Vec<String> {
-    let index = snap.index();
-    let mut targets = Vec::new();
-    let mut push_unique = |id: String| {
-        if !targets
-            .iter()
-            .any(|existing: &String| existing.eq_ignore_ascii_case(&id))
-        {
-            targets.push(id);
-        }
-    };
+pub(crate) fn snapshot_includes_non_present(snap: &rustward_core::device::DeviceSnapshot) -> bool {
+    match &snap.source {
+        rustward_core::device::SnapshotSource::Live {
+            includes_non_present,
+            ..
+        } => *includes_non_present,
+        rustward_core::device::SnapshotSource::Synthetic { .. } => true,
+    }
+}
 
-    for dev in &snap.devices {
-        if dev.present != Some(true) || !is_usb_storage_device_node(dev, &index) {
-            continue;
-        }
-        if let Some(key) = target_key {
-            if device_key(&dev.instance_id) != key {
-                continue;
+fn compiled_is_empty(compiled: &CompiledWindowsPolicy) -> bool {
+    compiled.deny_hardware_ids.is_empty()
+        && compiled.allow_hardware_ids.is_empty()
+        && compiled.allow_instance_ids.is_empty()
+        && compiled.deny_instance_ids.is_empty()
+        && compiled.deny_device_classes.is_empty()
+}
+
+fn snapshot_has_non_managed_registry_state(snapshot: &PolicySnapshot) -> bool {
+    let root = RESTRICTIONS_KEY.to_ascii_uppercase();
+    for (val_ref, data) in &snapshot.values {
+        let sub = val_ref
+            .key
+            .strip_prefix(&root)
+            .unwrap_or(&val_ref.key)
+            .trim_start_matches('\\')
+            .to_ascii_uppercase();
+        let explicit_type = snapshot.value_types.get(val_ref).copied();
+        if sub.is_empty() {
+            let name_upper = val_ref.name.trim().to_ascii_uppercase();
+            let known_flag = matches!(
+                name_upper.as_str(),
+                "ALLOWDENYLAYERED"
+                    | "DENYUNSPECIFIED"
+                    | "DENYDEVICECLASSESRETROACTIVE"
+                    | "DENYDEVICEIDS"
+                    | "DENYDEVICEIDSRETROACTIVE"
+                    | "ALLOWDEVICEIDS"
+                    | "ALLOWINSTANCEIDS"
+                    | "DENYINSTANCEIDS"
+                    | "DENYINSTANCEIDSRETROACTIVE"
+                    | "DENYDEVICECLASSES"
+            );
+            if !known_flag
+                || !matches!(data, RegData::Dword(_))
+                || explicit_type.is_some_and(|t| t != 4)
+            {
+                return true;
             }
-            for inst in resolve_usb_restart_targets(dev, &index) {
-                push_unique(inst);
-            }
-            continue;
-        }
-        if dev.problem_code != Some(28) {
-            continue;
-        }
-        let dev_upper = dev.instance_id.trim().to_ascii_uppercase();
-        if plan
-            .compiled
-            .deny_instance_ids
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(&dev_upper))
-        {
-            continue;
-        }
-        let matches_allowed = plan.manufacturers.iter().any(|m| {
-            m.configured_intention
-                == rustward_enforcement::compound_policy::ConfiguredIntention::Allowed
-                && (m.hardware_ids.iter().any(|h| dev.has_id(h))
-                    || m.live_hardware_ids.iter().any(|h| dev.has_id(h))
-                    || dev.friendly_name.as_deref().is_some_and(|f| {
-                        f.to_ascii_lowercase()
-                            .contains(&m.brand_id.to_ascii_lowercase())
-                    }))
-        });
-        if matches_allowed {
-            for inst in resolve_usb_restart_targets(dev, &index) {
-                push_unique(inst);
+        } else {
+            let known_list = matches!(
+                sub.as_str(),
+                "ALLOWINSTANCEIDS"
+                    | "DENYINSTANCEIDS"
+                    | "ALLOWDEVICEIDS"
+                    | "DENYDEVICEIDS"
+                    | "DENYDEVICECLASSES"
+            );
+            let is_numeric_index =
+                !val_ref.name.is_empty() && val_ref.name.bytes().all(|b| b.is_ascii_digit());
+            if !known_list
+                || !is_numeric_index
+                || !matches!(data, RegData::Sz(_))
+                || explicit_type.is_some_and(|t| t != 1)
+            {
+                return true;
             }
         }
     }
-    targets
+    false
 }
 
-fn readback_matches_spec(obs: &ObservedWindowsPolicy, spec: &GpoCompoundSpec) -> Result<(), String> {
+fn snapshots_equal_lossless(actual: &PolicySnapshot, expected: &PolicySnapshot) -> bool {
+    normalize(actual) == normalize(expected)
+        && actual.values == expected.values
+        && actual.value_types == expected.value_types
+}
+
+fn preserve_or_capture_baseline_json(
+    prev_approved: Option<&ApprovedPolicyRecord>,
+    captured_before: &PolicySnapshot,
+) -> Result<Option<String>, IpcError> {
+    if let Some(existing) = prev_approved.and_then(|p| p.baseline_snapshot_json.clone()) {
+        return Ok(Some(existing));
+    }
+    serde_json::to_string(captured_before)
+        .map(Some)
+        .map_err(|e| {
+            IpcError::new(
+                ErrorCode::Internal,
+                format!("failed to serialize baseline policy snapshot: {e}"),
+            )
+        })
+}
+
+fn build_approved_record(
+    policy_version: u64,
+    catalog_version: &str,
+    plan: &CompoundPolicyPlanView,
+    third_party_denies: Vec<String>,
+    retroactive: bool,
+    auto_reconcile: bool,
+    actor_ms_baseline: (String, i64, Option<String>),
+) -> ApprovedPolicyRecord {
+    let (approved_by, approved_ms, baseline_snapshot_json) = actor_ms_baseline;
+    ApprovedPolicyRecord {
+        policy_version,
+        revision_id: plan.compiled.revision_id.clone(),
+        catalog_version: catalog_version.to_owned(),
+        enforcement_mode: plan.compiled.enforcement_mode,
+        allow_instance_ids: plan.compiled.allow_instance_ids.clone(),
+        deny_instance_ids: plan.compiled.deny_instance_ids.clone(),
+        deny_ids: plan.compiled.deny_hardware_ids.clone(),
+        allow_ids: plan.compiled.allow_hardware_ids.clone(),
+        deny_device_classes: plan.compiled.deny_device_classes.clone(),
+        third_party_denies,
+        retroactive,
+        auto_reconcile,
+        approved_by,
+        approved_ms,
+        baseline_snapshot_json,
+    }
+}
+
+fn readback_matches_spec(
+    obs: &ObservedWindowsPolicy,
+    spec: &GpoCompoundSpec,
+) -> Result<(), String> {
     if obs.deny_unspecified {
-        return Err("safety invariant violated: DenyUnspecified = 1 detected after GPO write".into());
+        return Err(
+            "safety invariant violated: DenyUnspecified = 1 detected after GPO write".into(),
+        );
     }
     if obs.deny_device_classes_retroactive {
         return Err(
@@ -609,6 +706,22 @@ fn readback_matches_spec(obs: &ObservedWindowsPolicy, spec: &GpoCompoundSpec) ->
             "expected layered Device Installation Restrictions keys were missing after readback"
                 .into(),
         );
+    }
+    let expected_hw_retroactive =
+        !spec.deny_device_ids.is_empty() && spec.deny_device_ids_retroactive;
+    if obs.retroactive != expected_hw_retroactive {
+        return Err(format!(
+            "GPO readback mismatch in DenyDeviceIDsRetroactive: expected {expected_hw_retroactive}, read {}",
+            obs.retroactive
+        ));
+    }
+    let expected_inst_retroactive =
+        !spec.deny_instance_ids.is_empty() && spec.deny_instance_ids_retroactive;
+    if obs.deny_instance_ids_retroactive != expected_inst_retroactive {
+        return Err(format!(
+            "GPO readback mismatch in DenyInstanceIDsRetroactive: expected {expected_inst_retroactive}, read {}",
+            obs.deny_instance_ids_retroactive
+        ));
     }
     let checks = [
         (
@@ -654,6 +767,23 @@ impl AppService {
         self.policy_source.name() == "windows_registry_read_only"
     }
 
+    pub(crate) fn effective_retroactive(g: &Inner) -> bool {
+        g.store
+            .approved_policy()
+            .ok()
+            .flatten()
+            .map(|a| a.retroactive)
+            .or_else(|| {
+                Self::active_session(g).ok().flatten().and_then(|s| {
+                    s.prepared
+                        .details
+                        .get("retroactive")
+                        .and_then(serde_json::Value::as_bool)
+                })
+            })
+            .unwrap_or(true)
+    }
+
     fn effective_gpo_backend(&self) -> Option<&dyn GpoBackend> {
         if let Some(ref custom) = self.gpo_backend {
             Some(custom.as_ref())
@@ -671,11 +801,194 @@ impl AppService {
         };
         if let Err(e) = backend.check_capability() {
             return Err(TextTrEn {
-                tr: format!("Windows Grup İlkesi (IGroupPolicyObject) COM sağlayıcısı başlatılamadı: {e}"),
-                en: format!("Windows Group Policy (IGroupPolicyObject) COM provider failed to initialize: {e}"),
+                tr: format!(
+                    "Windows Grup İlkesi (IGroupPolicyObject) COM sağlayıcısı başlatılamadı: {e}"
+                ),
+                en: format!(
+                    "Windows Group Policy (IGroupPolicyObject) COM provider failed to initialize: {e}"
+                ),
             });
         }
         Ok(())
+    }
+
+    fn capture_verified_pre_write(
+        &self,
+        check_os_compat: bool,
+    ) -> Result<rustward_enforcement::policy_inspect::CapturedPolicy, IpcError> {
+        let cap = self.capture_policy_unlocked().map_err(|e| {
+            IpcError::new(
+                ErrorCode::Unavailable,
+                format!(
+                    "refusing GPO write because current Windows policy could not be captured cleanly: {e}"
+                ),
+            )
+        })?;
+        if !cap.read_errors.is_empty() {
+            return Err(IpcError::new(
+                ErrorCode::Unavailable,
+                format!(
+                    "refusing GPO write because current Windows policy capture reported read errors: {}",
+                    cap.read_errors.join("; ")
+                ),
+            ));
+        }
+        if check_os_compat {
+            let compat =
+                rustward_enforcement::policy_inspect::evaluate_layered_policy_compatibility(
+                    &cap.os,
+                );
+            if !compat.supported {
+                return Err(IpcError::new(
+                    ErrorCode::ValidationFailed,
+                    compat.reason.unwrap_or_else(|| {
+                        "Windows OS edition or build does not support layered device installation policies".into()
+                    }),
+                ));
+            }
+        }
+        Ok(cap)
+    }
+
+    fn wait_for_gpo_propagation(&self, backend: &dyn GpoBackend) {
+        backend.trigger_refresh();
+        backend.trigger_rescan();
+        if self.is_live_windows() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
+    fn rollback_and_verify_snapshot(
+        &self,
+        backend: &dyn GpoBackend,
+        baseline: &PolicySnapshot,
+    ) -> bool {
+        if backend.restore_policy_snapshot(baseline).is_err() {
+            return false;
+        }
+        self.wait_for_gpo_propagation(backend);
+        match self.capture_policy_unlocked() {
+            Ok(after) => {
+                after.read_errors.is_empty() && snapshots_equal_lossless(&after.values, baseline)
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn apply_spec_and_verify_readback(
+        &self,
+        backend: &dyn GpoBackend,
+        spec: &GpoCompoundSpec,
+        baseline_on_failure: &PolicySnapshot,
+    ) -> Result<(), (IpcError, bool)> {
+        if let Err(write_err) = backend.apply_compound_spec(spec) {
+            let rolled_back = self.rollback_and_verify_snapshot(backend, baseline_on_failure);
+            return Err((
+                IpcError::new(
+                    ErrorCode::Internal,
+                    format!("GPO compound write failed (rollback={rolled_back}): {write_err}"),
+                ),
+                rolled_back,
+            ));
+        }
+        self.wait_for_gpo_propagation(backend);
+        let readback_res = self
+            .capture_policy_unlocked()
+            .map_err(|e| format!("failed to read back Windows Group Policy: {e}"))
+            .and_then(|cap| {
+                if !cap.read_errors.is_empty() {
+                    return Err(format!(
+                        "GPO readback reported read errors: {}",
+                        cap.read_errors.join("; ")
+                    ));
+                }
+                let obs = extract_observed_policy(&cap.values);
+                readback_matches_spec(&obs, spec)
+            });
+        if let Err(verify_err) = readback_res {
+            let rolled_back = self.rollback_and_verify_snapshot(backend, baseline_on_failure);
+            return Err((
+                IpcError::new(
+                    ErrorCode::Internal,
+                    format!(
+                        "GPO verification failed after write (rollback={rolled_back}): {verify_err}"
+                    ),
+                ),
+                rolled_back,
+            ));
+        }
+        Ok(())
+    }
+
+    fn restore_and_verify(
+        &self,
+        backend: &dyn GpoBackend,
+        baseline: Option<&PolicySnapshot>,
+        third_party_denies: &[String],
+        third_party_allows: &[String],
+        current_before: &PolicySnapshot,
+    ) -> Result<(), IpcError> {
+        if let Some(base) = baseline {
+            backend.restore_policy_snapshot(base).map_err(|e| {
+                IpcError::new(
+                    ErrorCode::Internal,
+                    format!("GPO baseline snapshot restore failed: {e}"),
+                )
+            })?;
+            self.wait_for_gpo_propagation(backend);
+            let after = self.capture_policy_unlocked().map_err(|e| {
+                IpcError::new(
+                    ErrorCode::Internal,
+                    format!("failed to read back Windows Group Policy after rollback: {e}"),
+                )
+            })?;
+            if !after.read_errors.is_empty() || !snapshots_equal_lossless(&after.values, base) {
+                return Err(IpcError::new(
+                    ErrorCode::Internal,
+                    "GPO rollback readback failed to match lossless baseline snapshot",
+                ));
+            }
+            return Ok(());
+        }
+
+        if snapshot_has_non_managed_registry_state(current_before) {
+            return Err(IpcError::new(
+                ErrorCode::Conflict,
+                "refusing destructive GPO wipe because pre-existing non-RustWard registry values exist without a saved lossless baseline snapshot",
+            ));
+        }
+        backend
+            .restore_compound_policy(third_party_denies, third_party_allows)
+            .map_err(|e| IpcError::new(ErrorCode::Internal, format!("GPO restore failed: {e}")))?;
+        self.wait_for_gpo_propagation(backend);
+        let expected_spec = GpoCompoundSpec {
+            allow_device_ids: normalized_uppercase_set(third_party_allows, &[]),
+            deny_device_ids: normalized_uppercase_set(third_party_denies, &[]),
+            layered: !third_party_allows.is_empty() || !third_party_denies.is_empty(),
+            ..GpoCompoundSpec::default()
+        };
+        let after = self.capture_policy_unlocked().map_err(|e| {
+            IpcError::new(
+                ErrorCode::Internal,
+                format!("failed to read back Windows Group Policy after restore: {e}"),
+            )
+        })?;
+        if !after.read_errors.is_empty() {
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                format!(
+                    "GPO restore readback reported errors: {}",
+                    after.read_errors.join("; ")
+                ),
+            ));
+        }
+        let obs = extract_observed_policy(&after.values);
+        readback_matches_spec(&obs, &expected_spec).map_err(|e| {
+            IpcError::new(
+                ErrorCode::Internal,
+                format!("GPO restore verification failed after write: {e}"),
+            )
+        })
     }
 
     fn latest(g: &Inner, kind: &str) -> Result<Option<SecurityEvent>, IpcError> {
@@ -1144,7 +1457,7 @@ impl AppService {
 
         // Additive device override workflow
         if let Some(dk) = device_key {
-            let (hwid, inst, label) = {
+            let (hwid, inst, outcome, settings, prev_approved, snap) = {
                 let g = self.lock()?;
                 let snap = g.last.clone().unwrap_or_else(empty_snapshot);
                 let rec = snap
@@ -1171,35 +1484,21 @@ impl AppService {
                         )
                     })?;
 
-                (hwid, rec.instance_id.clone(), rec.friendly_name)
-            };
-
-            // 1. Commit PolicyEdit::SetDeviceDenied to store
-            {
-                let mut g = self.lock()?;
                 let v = Self::validated(&g.store)?;
                 let edit = rustward_core::policy_edit::PolicyEdit::SetDeviceDenied {
                     hardware_id: hwid.clone(),
-                    instance_id: Some(inst.clone()),
-                    label,
+                    instance_id: Some(rec.instance_id.clone()),
+                    label: rec.friendly_name,
                     denied: true,
                 };
-                let outcome = rustward_core::policy_edit::apply_edit(&v.state, &edit)
-                    .map_err(edit_err)?;
-                g.store
-                    .commit_policy_edit(&outcome, &identity.actor())
-                    .map_err(storage_err)?;
-                self.reevaluate_locked(&mut g)?;
+                let outcome =
+                    rustward_core::policy_edit::apply_edit(&v.state, &edit).map_err(edit_err)?;
+                let settings = g.store.settings().map_err(storage_err)?;
+                let prev = g.store.approved_policy().ok().flatten();
+                (hwid, rec.instance_id, outcome, settings, prev, snap)
+            };
 
-                // Cancel any stale single-device session so no conflict remains
-                if let Some(active) = Self::active_session(&g)? {
-                    let active_sid = s(&active.prepared.details, "session_id");
-                    let cap = self.capture_policy_unlocked();
-                    let _ = self.cancel_session(&mut g, &active_sid, cap);
-                }
-            }
-
-            // 2. Apply to Windows via canonical GpoBackend spec
+            // 1. Apply and verify Windows GPO before mutating persisted store/approved policy state.
             if let Some(backend) = self.effective_gpo_backend() {
                 if let Err(cap_err) = self.check_desktop_capability() {
                     return Err(IpcError::new(
@@ -1207,55 +1506,90 @@ impl AppService {
                         format!("GPO capability check failed: {}", cap_err.en),
                     ));
                 }
-                let captured_before = self.capture_policy_unlocked();
-                let observed_before = captured_before
-                    .as_ref()
-                    .ok()
-                    .map(|c| extract_observed_policy(&c.values));
-                let (v, prev_approved, plan, revision_id) = {
-                    let snapshot_ref = captured_before.as_ref().ok().map(|c| &c.values);
-                    let g = self.lock()?;
-                    let v = Self::validated(&g.store)?;
-                    let prev = g.store.approved_policy().ok().flatten();
-                    let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-                    let p = compile_compound_policy(
-                        &v.policy,
-                        &v.catalog,
-                        &snap.devices,
-                        snapshot_ref,
-                        retroactive,
-                    );
-                    (v, prev, p.clone(), p.compiled.revision_id.clone())
-                };
-                let (third_party_denies, third_party_allows) = collect_preserved_third_party_entries(
-                    observed_before.as_ref(),
-                    &plan,
-                    prev_approved.as_ref(),
-                    &v,
+                let captured_before = self.capture_verified_pre_write(true)?;
+                let observed_before = extract_observed_policy(&captured_before.values);
+                let plan = compile_compound_policy_with_capture(
+                    &outcome.validated.policy,
+                    &outcome.validated.catalog,
+                    &snap.devices,
+                    Some(&captured_before),
+                    retroactive,
+                    snapshot_includes_non_present(&snap),
                 );
+                let (third_party_denies, third_party_allows) =
+                    collect_preserved_third_party_entries(
+                        Some(&observed_before),
+                        &plan,
+                        prev_approved.as_ref(),
+                        &outcome.validated.policy,
+                        &outcome.validated.catalog,
+                    );
                 let spec = GpoCompoundSpec::from_compiled(
                     &plan.compiled,
                     &third_party_denies,
                     &third_party_allows,
                 );
-                backend.apply_compound_spec(&spec).map_err(|e| {
-                    IpcError::new(ErrorCode::Internal, format!("GPO write failed: {e}"))
-                })?;
-
-                backend.trigger_refresh();
-                backend.trigger_rescan();
-                if self.is_live_windows() {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                if let Err((apply_err, rolled_back)) =
+                    self.apply_spec_and_verify_readback(backend, &spec, &captured_before.values)
+                {
+                    if let Ok(mut g) = self.lock() {
+                        let _ = self.session_event(
+                            &mut g,
+                            if rolled_back {
+                                Severity::Warning
+                            } else {
+                                Severity::Critical
+                            },
+                            "compound_enforcement_rollback_triggered",
+                            format!(
+                                "direct device block GPO apply/verify failed (rollback={rolled_back}): {}",
+                                apply_err.message
+                            ),
+                            serde_json::json!({
+                                "hardware_id": hwid,
+                                "instance_id": inst,
+                                "rollback_performed": rolled_back,
+                                "error": apply_err.message,
+                                "actor": identity.actor(),
+                            }),
+                        );
+                    }
+                    return Err(apply_err);
                 }
 
+                let baseline_json = preserve_or_capture_baseline_json(
+                    prev_approved.as_ref(),
+                    &captured_before.values,
+                )?;
+                let approved_record = build_approved_record(
+                    outcome.state.policy.policy_version,
+                    &outcome.validated.catalog.catalog().catalog_version,
+                    &plan,
+                    third_party_denies,
+                    retroactive,
+                    settings.reconcile_on_startup,
+                    (identity.actor(), self.clock.now_ms(), baseline_json),
+                );
                 {
                     let mut g = self.lock()?;
+                    if let Some(active) = Self::active_session(&g)? {
+                        let active_sid = s(&active.prepared.details, "session_id");
+                        let _ = self.cancel_session(&mut g, &active_sid, Ok(captured_before));
+                    }
+                    g.store
+                        .commit_policy_edit(&outcome, &identity.actor())
+                        .map_err(storage_err)?;
+                    self.reevaluate_locked(&mut g)?;
+                    g.store
+                        .save_approved_policy(&approved_record)
+                        .map_err(storage_err)?;
+                    g.startup_reconcile_status = Some("already_in_sync".into());
                     self.session_event(
                         &mut g,
                         Severity::Warning,
                         "device_enforcement_applied",
                         format!(
-                            "applied additive device block for {hwid}: {} total active denies",
+                            "applied additive device block GPO rules for {hwid} ({} deny IDs; Windows block evidence depends on observed Code 28)",
                             plan.compiled.deny_hardware_ids.len()
                         ),
                         serde_json::json!({
@@ -1263,11 +1597,22 @@ impl AppService {
                             "instance_id": inst,
                             "planned_denies": plan.compiled.deny_hardware_ids,
                             "retroactive": retroactive,
-                            "revision_id": revision_id,
+                            "revision_id": plan.compiled.revision_id,
                             "actor": identity.actor(),
                         }),
                     )?;
                 }
+            } else {
+                let mut g = self.lock()?;
+                if let Some(active) = Self::active_session(&g)? {
+                    let active_sid = s(&active.prepared.details, "session_id");
+                    let cap = self.capture_policy_unlocked();
+                    let _ = self.cancel_session(&mut g, &active_sid, cap);
+                }
+                g.store
+                    .commit_policy_edit(&outcome, &identity.actor())
+                    .map_err(storage_err)?;
+                self.reevaluate_locked(&mut g)?;
             }
 
             let _ = self.refresh_inventory();
@@ -1277,7 +1622,6 @@ impl AppService {
         }
 
         // Legacy guided single-device session stepper path
-        let captured = self.capture_policy_unlocked();
         let sid = {
             let g = self.lock()?;
             if let Some(id) = session_id {
@@ -1311,13 +1655,16 @@ impl AppService {
                     format!("GPO capability check failed: {}", cap_err.en),
                 ));
             }
+            let captured = self.capture_verified_pre_write(true)?;
             {
                 let mut g = self.lock()?;
                 self.session_event(
                     &mut g,
                     Severity::Warning,
                     "enforcement_mutation_started",
-                    format!("privileged backend applying Windows Group Policy restriction for {hwid}"),
+                    format!(
+                        "privileged backend applying Windows Group Policy restriction for {hwid}"
+                    ),
                     serde_json::json!({
                         "session_id": sid,
                         "hardware_id": hwid,
@@ -1328,43 +1675,32 @@ impl AppService {
             }
 
             let mut deny_ids = vec![hwid.clone()];
-            let mut allow_ids = Vec::new();
-            let mut allow_instances = Vec::new();
-            let mut deny_instances = Vec::new();
-            let mut deny_classes = Vec::new();
-            if let Ok(cap) = &captured {
-                let observed = extract_observed_policy(&cap.values);
-                for active_id in observed.active_denies {
-                    if !deny_ids.iter().any(|d| d.eq_ignore_ascii_case(&active_id)) {
-                        deny_ids.push(active_id);
-                    }
+            let observed = extract_observed_policy(&captured.values);
+            for active_id in observed.active_denies {
+                if !deny_ids.iter().any(|d| d.eq_ignore_ascii_case(&active_id)) {
+                    deny_ids.push(active_id);
                 }
-                allow_ids = observed.active_allows;
-                allow_instances = observed.active_allow_instances;
-                deny_instances = observed.active_deny_instances;
-                deny_classes = observed.active_deny_classes;
             }
+            let allow_ids = observed.active_allows;
+            let allow_instances = observed.active_allow_instances;
+            let deny_instances = observed.active_deny_instances;
+            let deny_classes = observed.active_deny_classes;
 
+            let deny_ids_norm = normalized_uppercase_set(&deny_ids, &[]);
+            let deny_inst_norm = normalized_uppercase_set(&deny_instances, &[]);
             let spec = GpoCompoundSpec {
                 allow_instance_ids: allow_instances,
-                deny_instance_ids: deny_instances,
-                deny_instance_ids_retroactive: retro,
+                deny_instance_ids_retroactive: retro && !deny_inst_norm.is_empty(),
+                deny_instance_ids: deny_inst_norm,
                 allow_device_ids: allow_ids,
-                deny_device_ids: normalized_uppercase_set(&deny_ids, &[]),
-                deny_device_ids_retroactive: retro,
+                deny_device_ids_retroactive: retro && !deny_ids_norm.is_empty(),
+                deny_device_ids: deny_ids_norm,
                 deny_device_classes: deny_classes,
                 deny_device_classes_retroactive: false,
                 layered: true,
             };
-            backend.apply_compound_spec(&spec).map_err(|e| {
-                IpcError::new(ErrorCode::Internal, format!("GPO write failed: {e}"))
-            })?;
-
-            backend.trigger_refresh();
-            backend.trigger_rescan();
-            if self.is_live_windows() {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
+            self.apply_spec_and_verify_readback(backend, &spec, &captured.values)
+                .map_err(|(e, _)| e)?;
         }
 
         let _ = self.refresh_inventory();
@@ -1392,10 +1728,10 @@ impl AppService {
 
         // Targeted device unblock
         if let Some(dk) = device_key {
-            let (hwid, inst) = {
+            let (hwid, inst, outcome, settings, prev_approved, snap, retro) = {
                 let g = self.lock()?;
                 let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-                if let Some(dev) = snap
+                let (hwid, inst) = if let Some(dev) = snap
                     .devices
                     .iter()
                     .find(|d| rustward_storage::device_key(&d.instance_id) == dk)
@@ -1425,12 +1761,7 @@ impl AppService {
                             format!("target device {dk} not found in inventory or overrides"),
                         ));
                     }
-                }
-            };
-
-            // 1. Commit PolicyEdit::SetDeviceDenied (denied = false) to store
-            {
-                let mut g = self.lock()?;
+                };
                 let v = Self::validated(&g.store)?;
                 let edit = rustward_core::policy_edit::PolicyEdit::SetDeviceDenied {
                     hardware_id: hwid.clone(),
@@ -1438,22 +1769,15 @@ impl AppService {
                     label: None,
                     denied: false,
                 };
-                let outcome = rustward_core::policy_edit::apply_edit(&v.state, &edit)
-                    .map_err(edit_err)?;
-                g.store
-                    .commit_policy_edit(&outcome, &identity.actor())
-                    .map_err(storage_err)?;
-                self.reevaluate_locked(&mut g)?;
+                let outcome =
+                    rustward_core::policy_edit::apply_edit(&v.state, &edit).map_err(edit_err)?;
+                let settings = g.store.settings().map_err(storage_err)?;
+                let prev = g.store.approved_policy().ok().flatten();
+                let retro = Self::effective_retroactive(&g);
+                (hwid, inst, outcome, settings, prev, snap, retro)
+            };
 
-                // Cancel any stale single-device session so no conflict remains
-                if let Some(active) = Self::active_session(&g)? {
-                    let active_sid = s(&active.prepared.details, "session_id");
-                    let cap = self.capture_policy_unlocked();
-                    let _ = self.cancel_session(&mut g, &active_sid, cap);
-                }
-            }
-
-            // 2. Update Windows GPO via canonical GpoBackend spec
+            // 1. Update & verify Windows GPO before mutating store or approved policy record.
             if let Some(backend) = self.effective_gpo_backend() {
                 if let Err(cap_err) = self.check_desktop_capability() {
                     return Err(IpcError::new(
@@ -1461,84 +1785,133 @@ impl AppService {
                         format!("GPO capability check failed: {}", cap_err.en),
                     ));
                 }
-                let captured_before = self.capture_policy_unlocked();
-                let observed_before = captured_before
-                    .as_ref()
-                    .ok()
-                    .map(|c| extract_observed_policy(&c.values));
-                let (v, prev_approved, snap, plan) = {
-                    let snapshot_ref = captured_before.as_ref().ok().map(|c| &c.values);
-                    let g = self.lock()?;
-                    let v = Self::validated(&g.store)?;
-                    let prev = g.store.approved_policy().ok().flatten();
-                    let retro = prev.as_ref().is_none_or(|a| a.retroactive);
-                    let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-                    let p = compile_compound_policy(
-                        &v.policy,
-                        &v.catalog,
-                        &snap.devices,
-                        snapshot_ref,
-                        retro,
-                    );
-                    (v, prev, snap, p)
-                };
-                let (third_party_denies, third_party_allows) = collect_preserved_third_party_entries(
-                    observed_before.as_ref(),
-                    &plan,
-                    prev_approved.as_ref(),
-                    &v,
+                let captured_before = self.capture_verified_pre_write(false)?;
+                let observed_before = extract_observed_policy(&captured_before.values);
+                let plan = compile_compound_policy_with_capture(
+                    &outcome.validated.policy,
+                    &outcome.validated.catalog,
+                    &snap.devices,
+                    Some(&captured_before),
+                    retro,
+                    snapshot_includes_non_present(&snap),
                 );
+                let (third_party_denies, third_party_allows) =
+                    collect_preserved_third_party_entries(
+                        Some(&observed_before),
+                        &plan,
+                        prev_approved.as_ref(),
+                        &outcome.validated.policy,
+                        &outcome.validated.catalog,
+                    );
                 let spec = GpoCompoundSpec::from_compiled(
                     &plan.compiled,
                     &third_party_denies,
                     &third_party_allows,
                 );
+                let compiled_empty = compiled_is_empty(&plan.compiled);
 
-                if spec.is_empty() {
-                    backend
-                        .restore_compound_policy(&third_party_denies, &third_party_allows)
-                        .map_err(|e| {
-                            IpcError::new(ErrorCode::Internal, format!("GPO restore failed: {e}"))
-                        })?;
-                } else {
-                    backend.apply_compound_spec(&spec).map_err(|e| {
-                        IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}"))
-                    })?;
-                }
-
-                let targets = collect_usb_recovery_targets(&snap, &plan, Some(dk));
-                if !targets.is_empty() {
-                    for target_inst in &targets {
-                        let _ = backend.restart_usb_storage_device_instance(target_inst, true);
+                if compiled_empty {
+                    let baseline_snap = prev_approved
+                        .as_ref()
+                        .and_then(|p| p.baseline_snapshot_json.as_deref())
+                        .and_then(|json| serde_json::from_str::<PolicySnapshot>(json).ok());
+                    let use_baseline_snapshot = baseline_snap.as_ref().is_some_and(|base| {
+                        let base_obs = extract_observed_policy(base);
+                        let base_denies = normalized_uppercase_set(&base_obs.active_denies, &[]);
+                        let base_allows = normalized_uppercase_set(&base_obs.active_allows, &[]);
+                        third_party_denies.iter().all(|d| base_denies.contains(d))
+                            && third_party_allows.iter().all(|a| base_allows.contains(a))
+                    });
+                    let restore_res = if use_baseline_snapshot {
+                        self.restore_and_verify(
+                            backend,
+                            baseline_snap.as_ref(),
+                            &third_party_denies,
+                            &third_party_allows,
+                            &captured_before.values,
+                        )
+                    } else if !spec.is_empty() {
+                        self.apply_spec_and_verify_readback(backend, &spec, &captured_before.values)
+                            .map_err(|(e, _)| e)
+                    } else {
+                        self.restore_and_verify(
+                            backend,
+                            None,
+                            &third_party_denies,
+                            &third_party_allows,
+                            &captured_before.values,
+                        )
+                    };
+                    if let Err(err) = restore_res {
+                        let _ = self.rollback_and_verify_snapshot(backend, &captured_before.values);
+                        return Err(err);
                     }
-                } else if let Some(inst_id) = &inst {
-                    let _ = backend.restart_usb_storage_device_instance(inst_id, false);
+                } else {
+                    self.apply_spec_and_verify_readback(backend, &spec, &captured_before.values)
+                        .map_err(|(e, _)| e)?;
                 }
 
-                backend.trigger_refresh();
-                backend.trigger_rescan();
-                if self.is_live_windows() {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                let baseline_json = if compiled_empty {
+                    None
+                } else {
+                    preserve_or_capture_baseline_json(
+                        prev_approved.as_ref(),
+                        &captured_before.values,
+                    )?
+                };
+                let mut g = self.lock()?;
+                if let Some(active) = Self::active_session(&g)? {
+                    let active_sid = s(&active.prepared.details, "session_id");
+                    let _ = self.cancel_session(&mut g, &active_sid, Ok(captured_before));
                 }
-
-                {
-                    let mut g = self.lock()?;
-                    self.session_event(
-                        &mut g,
-                        Severity::Info,
-                        "device_enforcement_restored",
-                        format!(
-                            "restored device restriction for {hwid}: {} remaining active denies",
-                            plan.compiled.deny_hardware_ids.len()
-                        ),
-                        serde_json::json!({
-                            "hardware_id": hwid,
-                            "instance_id": inst,
-                            "remaining_denies": plan.compiled.deny_hardware_ids,
-                            "actor": identity.actor(),
-                        }),
-                    )?;
+                g.store
+                    .commit_policy_edit(&outcome, &identity.actor())
+                    .map_err(storage_err)?;
+                self.reevaluate_locked(&mut g)?;
+                if compiled_empty {
+                    g.store.clear_approved_policy().map_err(storage_err)?;
+                    g.startup_reconcile_status = Some("none".into());
+                } else {
+                    let updated_record = build_approved_record(
+                        outcome.state.policy.policy_version,
+                        &outcome.validated.catalog.catalog().catalog_version,
+                        &plan,
+                        third_party_denies,
+                        retro,
+                        settings.reconcile_on_startup,
+                        (identity.actor(), self.clock.now_ms(), baseline_json),
+                    );
+                    g.store
+                        .save_approved_policy(&updated_record)
+                        .map_err(storage_err)?;
+                    g.startup_reconcile_status = Some("already_in_sync".into());
                 }
+                self.session_event(
+                    &mut g,
+                    Severity::Info,
+                    "device_enforcement_restored",
+                    format!(
+                        "restored device restriction for {hwid}: {} remaining active denies",
+                        plan.compiled.deny_hardware_ids.len()
+                    ),
+                    serde_json::json!({
+                        "hardware_id": hwid,
+                        "instance_id": inst,
+                        "remaining_denies": plan.compiled.deny_hardware_ids,
+                        "actor": identity.actor(),
+                    }),
+                )?;
+            } else {
+                let mut g = self.lock()?;
+                if let Some(active) = Self::active_session(&g)? {
+                    let active_sid = s(&active.prepared.details, "session_id");
+                    let cap = self.capture_policy_unlocked();
+                    let _ = self.cancel_session(&mut g, &active_sid, cap);
+                }
+                g.store
+                    .commit_policy_edit(&outcome, &identity.actor())
+                    .map_err(storage_err)?;
+                self.reevaluate_locked(&mut g)?;
             }
 
             let _ = self.refresh_inventory();
@@ -1562,11 +1935,7 @@ impl AppService {
                     let last_inst = rule.instance_id.clone();
                     let last_dk = last_inst.as_deref().map(rustward_storage::device_key);
                     drop(g);
-                    return self.restore_device_policy_direct(
-                        None,
-                        last_dk.as_deref(),
-                        identity,
-                    );
+                    return self.restore_device_policy_direct(None, last_dk.as_deref(), identity);
                 }
                 return Err(IpcError::new(
                     ErrorCode::NotFound,
@@ -1588,7 +1957,8 @@ impl AppService {
                     format!("GPO capability check failed: {}", cap_err.en),
                 ));
             }
-            {
+            let captured_for_restore = self.capture_verified_pre_write(false)?;
+            let prev_approved = {
                 let mut g = self.lock()?;
                 self.session_event(
                     &mut g,
@@ -1601,55 +1971,70 @@ impl AppService {
                         "actor": identity.actor(),
                     }),
                 )?;
-            }
+                g.store.approved_policy().ok().flatten()
+            };
 
-            let captured_for_restore = self.capture_policy_unlocked();
+            let observed = extract_observed_policy(&captured_for_restore.values);
             let mut remaining_denies = Vec::new();
-            let mut allow_ids = Vec::new();
-            let mut allow_instances = Vec::new();
-            let mut deny_instances = Vec::new();
-            let mut deny_classes = Vec::new();
-            let mut retro = true;
-            if let Ok(cap) = &captured_for_restore {
-                let observed = extract_observed_policy(&cap.values);
-                for active_id in observed.active_denies {
-                    if !active_id.eq_ignore_ascii_case(&hwid) {
-                        remaining_denies.push(active_id);
-                    }
+            for active_id in observed.active_denies {
+                if !active_id.eq_ignore_ascii_case(&hwid) {
+                    remaining_denies.push(active_id);
                 }
-                allow_ids = observed.active_allows;
-                allow_instances = observed.active_allow_instances;
-                deny_instances = observed.active_deny_instances;
-                deny_classes = observed.active_deny_classes;
-                retro = observed.retroactive;
             }
+            let remaining_denies_norm = normalized_uppercase_set(&remaining_denies, &[]);
+            let deny_inst_norm = normalized_uppercase_set(&observed.active_deny_instances, &[]);
 
             let spec = GpoCompoundSpec {
-                allow_instance_ids: allow_instances,
-                deny_instance_ids: deny_instances,
-                deny_instance_ids_retroactive: retro,
-                allow_device_ids: allow_ids,
-                deny_device_ids: normalized_uppercase_set(&remaining_denies, &[]),
-                deny_device_ids_retroactive: retro,
-                deny_device_classes: deny_classes,
+                allow_instance_ids: observed.active_allow_instances,
+                deny_instance_ids_retroactive: observed.deny_instance_ids_retroactive
+                    && !deny_inst_norm.is_empty(),
+                deny_instance_ids: deny_inst_norm,
+                allow_device_ids: observed.active_allows,
+                deny_device_ids_retroactive: observed.retroactive
+                    && !remaining_denies_norm.is_empty(),
+                deny_device_ids: remaining_denies_norm,
+                deny_device_classes: observed.active_deny_classes,
                 deny_device_classes_retroactive: false,
                 layered: true,
             };
 
             if spec.is_empty() {
-                backend.restore_compound_policy(&[], &[]).map_err(|e| {
-                    IpcError::new(ErrorCode::Internal, format!("GPO restore failed: {e}"))
+                let baseline_snap = prev_approved
+                    .as_ref()
+                    .and_then(|p| p.baseline_snapshot_json.as_deref())
+                    .and_then(|json| serde_json::from_str::<PolicySnapshot>(json).ok());
+                self.restore_and_verify(
+                    backend,
+                    baseline_snap.as_ref(),
+                    &[],
+                    &[],
+                    &captured_for_restore.values,
+                )
+                .inspect_err(|_| {
+                    let _ =
+                        self.rollback_and_verify_snapshot(backend, &captured_for_restore.values);
                 })?;
             } else {
-                backend.apply_compound_spec(&spec).map_err(|e| {
-                    IpcError::new(ErrorCode::Internal, format!("GPO update failed: {e}"))
-                })?;
+                self.apply_spec_and_verify_readback(backend, &spec, &captured_for_restore.values)
+                    .map_err(|(e, _)| e)?;
             }
 
-            backend.trigger_refresh();
-            backend.trigger_rescan();
-            if self.is_live_windows() {
-                std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Some(mut approved) = prev_approved {
+                approved.deny_ids.retain(|d| !d.eq_ignore_ascii_case(&hwid));
+                let approved_empty = approved.deny_ids.is_empty()
+                    && approved.allow_ids.is_empty()
+                    && approved.allow_instance_ids.is_empty()
+                    && approved.deny_instance_ids.is_empty()
+                    && approved.deny_device_classes.is_empty();
+                let mut g = self.lock()?;
+                if spec.is_empty() || approved_empty {
+                    g.store.clear_approved_policy().map_err(storage_err)?;
+                    g.startup_reconcile_status = Some("none".into());
+                } else {
+                    g.store
+                        .save_approved_policy(&approved)
+                        .map_err(storage_err)?;
+                }
             }
         }
 
@@ -1664,18 +2049,19 @@ impl AppService {
         retroactive_override: Option<bool>,
     ) -> Result<CompoundPolicyPlanView, IpcError> {
         let captured = self.capture_policy_unlocked();
-        let snapshot_ref = captured.as_ref().ok().map(|c| &c.values);
         let g = self.lock()?;
         let v = Self::validated(&g.store)?;
         let snap = g.last.clone().unwrap_or_else(empty_snapshot);
         let prev = g.store.approved_policy().ok().flatten();
-        let retroactive = retroactive_override.unwrap_or_else(|| prev.as_ref().is_none_or(|a| a.retroactive));
-        let mut plan = compile_compound_policy(
+        let retroactive =
+            retroactive_override.unwrap_or_else(|| prev.as_ref().is_none_or(|a| a.retroactive));
+        let mut plan = compile_compound_policy_with_capture(
             &v.policy,
             &v.catalog,
             &snap.devices,
-            snapshot_ref,
+            captured.as_ref().ok(),
             retroactive,
+            snapshot_includes_non_present(&snap),
         );
         if let Some(prev) = prev {
             let mut extra_removed = false;
@@ -1758,7 +2144,8 @@ impl AppService {
                     || !plan.compiled.allow_instance_ids.is_empty()
                     || !plan.compiled.deny_instance_ids.is_empty()
                     || !plan.compiled.deny_device_classes.is_empty();
-                plan.is_applied = plan.diff.is_synchronized && plan.observed.raw_gpo_present && desired_has_any;
+                plan.is_applied =
+                    plan.diff.is_synchronized && plan.observed.raw_gpo_present && desired_has_any;
                 if !plan.diff.is_synchronized {
                     plan.status = AuthoritativePolicyStatus::PartialDrift;
                 }
@@ -1847,42 +2234,17 @@ impl AppService {
             .map(str::to_owned)
             .unwrap_or_else(|| identity.actor());
         let windows_user = self.current_windows_user();
-        let captured_before = self.capture_policy_unlocked();
-        let observed_before = captured_before
-            .as_ref()
-            .ok()
-            .map(|c| extract_observed_policy(&c.values));
 
-        let (v, settings, previous_approved, snap) = {
+        let (v, settings, previous_approved) = {
             let g = self.lock().map_err(|e| (e, false))?;
             let v = Self::validated(&g.store).map_err(|e| (e, false))?;
             let settings = g.store.settings().map_err(|e| (storage_err(e), false))?;
             let prev = g.store.approved_policy().ok().flatten();
-            let snap = g.last.clone().unwrap_or_else(empty_snapshot);
-            (v, settings, prev, snap)
+            (v, settings, prev)
         };
         let computer_name = v.policy.policy().workstation_id.clone();
 
-        let (third_party_denies, third_party_allows) = collect_preserved_third_party_entries(
-            observed_before.as_ref(),
-            &plan,
-            previous_approved.as_ref(),
-            &v,
-        );
-
-        let attempt_rollback = |backend: &dyn GpoBackend| -> bool {
-            let res = match observed_before.as_ref() {
-                Some(prev_obs) if prev_obs.raw_gpo_present => {
-                    let prev_spec = GpoCompoundSpec::from_observed(prev_obs);
-                    backend.apply_compound_spec(&prev_spec)
-                }
-                _ => backend.restore_compound_policy(&[], &[]),
-            };
-            backend.trigger_refresh();
-            backend.trigger_rescan();
-            res.is_ok()
-        };
-
+        let mut third_party_denies_for_audit = Vec::new();
         if let Some(backend) = self.effective_gpo_backend() {
             if let Err(cap_err) = self.check_desktop_capability() {
                 return Err((
@@ -1893,6 +2255,18 @@ impl AppService {
                     false,
                 ));
             }
+            let captured_before = self
+                .capture_verified_pre_write(true)
+                .map_err(|e| (e, false))?;
+            let observed_before = extract_observed_policy(&captured_before.values);
+            let (third_party_denies, third_party_allows) = collect_preserved_third_party_entries(
+                Some(&observed_before),
+                &plan,
+                previous_approved.as_ref(),
+                &v.policy,
+                &v.catalog,
+            );
+            third_party_denies_for_audit = third_party_denies.clone();
 
             let spec = GpoCompoundSpec::from_compiled(
                 &plan.compiled,
@@ -1935,60 +2309,9 @@ impl AppService {
                 .map_err(|e| (e, false))?;
             }
 
-            if let Err(write_err) = backend.apply_compound_spec(&spec) {
-                let rolled_back = attempt_rollback(backend);
-                if let Ok(mut g) = self.lock() {
-                    let _ = self.session_event(
-                        &mut g,
-                        if rolled_back {
-                            Severity::Warning
-                        } else {
-                            Severity::Critical
-                        },
-                        "compound_enforcement_rollback_triggered",
-                        format!("GPO compound write failed (rollback={rolled_back}): {write_err}"),
-                        serde_json::json!({
-                            "computer_name": computer_name,
-                            "policy_revision": plan.compiled.revision_id,
-                            "rollback_performed": rolled_back,
-                            "error": write_err,
-                            "actor_username": actor_name,
-                            "windows_user": windows_user,
-                        }),
-                    );
-                }
-                return Err((
-                    IpcError::new(
-                        ErrorCode::Internal,
-                        format!("GPO compound write failed: {write_err}"),
-                    ),
-                    rolled_back,
-                ));
-            }
-
-            backend.trigger_refresh();
-
-            let devices_to_recover = collect_usb_recovery_targets(&snap, &plan, None);
-            for inst in &devices_to_recover {
-                let _ = backend.restart_usb_storage_device_instance(inst, true);
-            }
-
-            backend.trigger_rescan();
-            if self.is_live_windows() {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-
-            // Read back and verify registry matches canonical spec atomically
-            let readback_res = self
-                .capture_policy_unlocked()
-                .map_err(|e| format!("failed to read back Windows Group Policy: {e}"))
-                .and_then(|cap| {
-                    let obs = extract_observed_policy(&cap.values);
-                    readback_matches_spec(&obs, &spec)
-                });
-
-            if let Err(verify_err) = readback_res {
-                let rolled_back = attempt_rollback(backend);
+            if let Err((apply_err, rolled_back)) =
+                self.apply_spec_and_verify_readback(backend, &spec, &captured_before.values)
+            {
                 if let Ok(mut g) = self.lock() {
                     let _ = self.session_event(
                         &mut g,
@@ -1999,43 +2322,36 @@ impl AppService {
                         },
                         "compound_enforcement_rollback_triggered",
                         format!(
-                            "Windows GPO readback verification failed (rollback={rolled_back}): {verify_err}"
+                            "Windows GPO apply/readback failed (rollback={rolled_back}): {}",
+                            apply_err.message
                         ),
                         serde_json::json!({
                             "computer_name": computer_name,
                             "policy_revision": plan.compiled.revision_id,
                             "rollback_performed": rolled_back,
-                            "error": verify_err,
+                            "error": apply_err.message,
                             "actor_username": actor_name,
                             "windows_user": windows_user,
                         }),
                     );
                 }
-                return Err((
-                    IpcError::new(
-                        ErrorCode::Internal,
-                        format!("GPO verification failed after write: {verify_err}"),
-                    ),
-                    rolled_back,
-                ));
+                return Err((apply_err, rolled_back));
             }
 
-            let approved_record = ApprovedPolicyRecord {
-                policy_version: v.version,
-                revision_id: plan.compiled.revision_id.clone(),
-                catalog_version: v.catalog.catalog().catalog_version.clone(),
-                enforcement_mode: plan.compiled.enforcement_mode,
-                allow_instance_ids: plan.compiled.allow_instance_ids.clone(),
-                deny_instance_ids: plan.compiled.deny_instance_ids.clone(),
-                deny_ids: plan.compiled.deny_hardware_ids.clone(),
-                allow_ids: plan.compiled.allow_hardware_ids.clone(),
-                deny_device_classes: plan.compiled.deny_device_classes.clone(),
-                third_party_denies: third_party_denies.clone(),
+            let baseline_json = preserve_or_capture_baseline_json(
+                previous_approved.as_ref(),
+                &captured_before.values,
+            )
+            .map_err(|e| (e, false))?;
+            let approved_record = build_approved_record(
+                v.version,
+                &v.catalog.catalog().catalog_version,
+                &plan,
+                third_party_denies,
                 retroactive,
-                auto_reconcile: settings.reconcile_on_startup,
-                approved_by: actor_name.clone(),
-                approved_ms: self.clock.now_ms(),
-            };
+                settings.reconcile_on_startup,
+                (actor_name.clone(), self.clock.now_ms(), baseline_json),
+            );
             let mut g = self.lock().map_err(|e| (e, false))?;
             g.store
                 .save_approved_policy(&approved_record)
@@ -2071,7 +2387,7 @@ impl AppService {
                     "active_allow_instances": updated_plan.observed.active_allow_instances,
                     "active_deny_instances": updated_plan.observed.active_deny_instances,
                     "active_deny_classes": updated_plan.observed.active_deny_classes,
-                    "third_party_denies": third_party_denies,
+                    "third_party_denies": third_party_denies_for_audit,
                     "is_applied": updated_plan.is_applied,
                     "actor": identity.actor(),
                     "actor_username": actor_name,
@@ -2174,11 +2490,6 @@ impl AppService {
             .map(str::to_owned)
             .unwrap_or_else(|| identity.actor());
         let windows_user = self.current_windows_user();
-        let captured_before = self.capture_policy_unlocked();
-        let observed_before = captured_before
-            .as_ref()
-            .ok()
-            .map(|c| extract_observed_policy(&c.values));
         let pre_plan = self.get_compound_policy_plan()?;
         let (v, previous_approved) = {
             let g = self.lock()?;
@@ -2187,13 +2498,8 @@ impl AppService {
             (v, prev)
         };
         let computer_name = v.policy.policy().workstation_id.clone();
-        let (third_party_denies, third_party_allows) = collect_preserved_third_party_entries(
-            observed_before.as_ref(),
-            &pre_plan,
-            previous_approved.as_ref(),
-            &v,
-        );
 
+        let mut third_party_denies_for_audit = Vec::new();
         if let Some(backend) = self.effective_gpo_backend() {
             if let Err(cap_err) = self.check_desktop_capability() {
                 return Err(IpcError::new(
@@ -2201,6 +2507,29 @@ impl AppService {
                     format!("GPO capability check failed: {}", cap_err.en),
                 ));
             }
+            let captured_before = self.capture_verified_pre_write(false)?;
+            let observed_before = extract_observed_policy(&captured_before.values);
+            let (third_party_denies, third_party_allows) = collect_preserved_third_party_entries(
+                Some(&observed_before),
+                &pre_plan,
+                previous_approved.as_ref(),
+                &v.policy,
+                &v.catalog,
+            );
+            third_party_denies_for_audit = third_party_denies.clone();
+
+            let baseline_snap = match previous_approved
+                .as_ref()
+                .and_then(|a| a.baseline_snapshot_json.as_deref())
+            {
+                Some(json) => Some(serde_json::from_str::<PolicySnapshot>(json).map_err(|e| {
+                    IpcError::new(
+                        ErrorCode::Internal,
+                        format!("saved lossless baseline snapshot is unreadable: {e}"),
+                    )
+                })?),
+                None => None,
+            };
 
             {
                 let mut g = self.lock()?;
@@ -2219,13 +2548,18 @@ impl AppService {
                 )?;
             }
 
-            backend
-                .restore_compound_policy(&third_party_denies, &third_party_allows)
-                .map_err(|e| IpcError::new(ErrorCode::Internal, format!("GPO rollback failed: {e}")))?;
-
-            backend.trigger_refresh();
-            backend.trigger_rescan();
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Err(err) = self.restore_and_verify(
+                backend,
+                baseline_snap.as_ref(),
+                &third_party_denies,
+                &third_party_allows,
+                &captured_before.values,
+            ) {
+                if err.code != ErrorCode::Conflict {
+                    let _ = self.rollback_and_verify_snapshot(backend, &captured_before.values);
+                }
+                return Err(err);
+            }
 
             let mut g = self.lock()?;
             g.store.clear_approved_policy().map_err(storage_err)?;
@@ -2248,7 +2582,7 @@ impl AppService {
                 serde_json::json!({
                     "computer_name": computer_name,
                     "active_denies": updated_plan.observed.active_denies,
-                    "third_party_denies": third_party_denies,
+                    "third_party_denies": third_party_denies_for_audit,
                     "actor": identity.actor(),
                     "actor_username": actor_name,
                     "windows_user": windows_user,
@@ -2308,7 +2642,8 @@ impl AppService {
                 &mut g,
                 Severity::Info,
                 "startup_reconcile_skipped",
-                "startup policy reconciliation skipped because reconcile_on_startup is disabled".into(),
+                "startup policy reconciliation skipped because reconcile_on_startup is disabled"
+                    .into(),
                 serde_json::json!({
                     "computer_name": computer_name,
                     "policy_revision": approved.revision_id,
@@ -2342,23 +2677,42 @@ impl AppService {
             return Ok("none".into());
         };
 
-        let captured = self.capture_policy_unlocked();
-        let observed = captured
-            .as_ref()
-            .ok()
-            .map(|c| extract_observed_policy(&c.values));
+        let captured = match self.capture_verified_pre_write(true) {
+            Ok(c) => c,
+            Err(err) => {
+                let mut g = self.lock()?;
+                g.startup_reconcile_status = Some("failed".into());
+                let _ = self.session_event(
+                    &mut g,
+                    Severity::Critical,
+                    "startup_reconcile_failed",
+                    err.message.clone(),
+                    serde_json::json!({
+                        "computer_name": computer_name,
+                        "policy_revision": approved.revision_id,
+                        "actor_username": "system_startup",
+                        "windows_user": windows_user,
+                        "enforcement_outcome": "reconcile_failed",
+                    }),
+                );
+                return Err(err);
+            }
+        };
+        let observed = extract_observed_policy(&captured.values);
         let plan_for_classification = self.get_compound_policy_plan()?;
         let v = {
             let g = self.lock()?;
             Self::validated(&g.store)?
         };
         let (live_third_denies, live_third_allows) = collect_preserved_third_party_entries(
-            observed.as_ref(),
+            Some(&observed),
             &plan_for_classification,
             Some(&approved),
-            &v,
+            &v.policy,
+            &v.catalog,
         );
-        let third_denies = normalized_uppercase_set(&approved.third_party_denies, &live_third_denies);
+        let third_denies =
+            normalized_uppercase_set(&approved.third_party_denies, &live_third_denies);
         let expected_denies = normalized_uppercase_set(&approved.deny_ids, &third_denies);
         let expected_allows = normalized_uppercase_set(&approved.allow_ids, &live_third_allows);
         let expected_allow_instances = normalized_uppercase_set(&approved.allow_instance_ids, &[]);
@@ -2366,12 +2720,13 @@ impl AppService {
         let expected_deny_classes = normalized_uppercase_set(&approved.deny_device_classes, &[]);
 
         let spec = GpoCompoundSpec {
+            deny_instance_ids_retroactive: approved.retroactive
+                && !expected_deny_instances.is_empty(),
+            deny_device_ids_retroactive: approved.retroactive && !expected_denies.is_empty(),
             allow_instance_ids: expected_allow_instances.clone(),
             deny_instance_ids: expected_deny_instances.clone(),
-            deny_instance_ids_retroactive: approved.retroactive,
             allow_device_ids: expected_allows.clone(),
             deny_device_ids: expected_denies.clone(),
-            deny_device_ids_retroactive: approved.retroactive,
             deny_device_classes: expected_deny_classes.clone(),
             deny_device_classes_retroactive: false,
             layered: !expected_denies.is_empty()
@@ -2381,11 +2736,7 @@ impl AppService {
                 || !expected_deny_classes.is_empty(),
         };
 
-        let in_sync = observed.as_ref().is_some_and(|obs| {
-            readback_matches_spec(obs, &spec).is_ok()
-                && ((expected_denies.is_empty() && expected_deny_instances.is_empty())
-                    || obs.retroactive == approved.retroactive)
-        });
+        let in_sync = readback_matches_spec(&observed, &spec).is_ok();
 
         if in_sync {
             let mut g = self.lock()?;
@@ -2430,20 +2781,24 @@ impl AppService {
         }
 
         let apply_res = if spec.is_empty() {
-            backend.restore_compound_policy(&[], &[])
+            let baseline_snap = approved
+                .baseline_snapshot_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<PolicySnapshot>(json).ok());
+            self.restore_and_verify(backend, baseline_snap.as_ref(), &[], &[], &captured.values)
         } else {
-            backend.apply_compound_spec(&spec)
+            self.apply_spec_and_verify_readback(backend, &spec, &captured.values)
+                .map_err(|(e, _)| e)
         };
 
         if let Err(e) = apply_res {
-            let msg = format!("startup GPO reconciliation failed: {e}");
             let mut g = self.lock()?;
             g.startup_reconcile_status = Some("failed".into());
             let _ = self.session_event(
                 &mut g,
                 Severity::Critical,
                 "startup_reconcile_failed",
-                msg.clone(),
+                e.message.clone(),
                 serde_json::json!({
                     "computer_name": computer_name,
                     "policy_revision": approved.revision_id,
@@ -2452,11 +2807,9 @@ impl AppService {
                     "enforcement_outcome": "reconcile_failed",
                 }),
             );
-            return Err(IpcError::new(ErrorCode::Internal, msg));
+            return Err(e);
         }
 
-        backend.trigger_refresh();
-        backend.trigger_rescan();
         let _ = self.refresh_inventory();
 
         let mut g = self.lock()?;
@@ -2919,19 +3272,16 @@ impl AppService {
         }
 
         let enforcement_mode = v.policy.policy().enforcement_mode;
+        let has_approved_compound = g.store.approved_policy().ok().flatten().is_some();
         let compound_plan_opt = if readable {
-            let prev_retro = g
-                .store
-                .approved_policy()
-                .ok()
-                .flatten()
-                .is_none_or(|a| a.retroactive);
-            Some(rustward_enforcement::compound_policy::compile_compound_policy(
+            let prev_retro = Self::effective_retroactive(g);
+            Some(compile_compound_policy_with_capture(
                 &v.policy,
                 &v.catalog,
                 &snap.devices,
-                Some(&cap.values),
+                Some(&cap),
                 prev_retro,
+                snapshot_includes_non_present(&snap),
             ))
         } else {
             None
@@ -2940,9 +3290,19 @@ impl AppService {
             Some(p) => p.status,
             None => AuthoritativePolicyStatus::Error,
         };
+        let base_verification = compound_plan_opt
+            .as_ref()
+            .map(|p| p.verification.clone())
+            .unwrap_or_default();
 
         let is_auto_available = cap_res.is_ok();
-        let mk = |state: &str, tr: &str, en: &str, dtr: String, den: String, n: u32| {
+        let mk = |state: &str,
+                  tr: &str,
+                  en: &str,
+                  dtr: String,
+                  den: String,
+                  n: u32,
+                  verification: rustward_enforcement::compound_policy::VerificationStagesView| {
             rustward_ipc::messages::WindowsProtectionView {
                 state: state.into(),
                 label_tr: tr.into(),
@@ -2955,9 +3315,16 @@ impl AppService {
                 enforcement_mode,
                 summary: summary.clone(),
                 blockers: blockers.clone(),
+                verification,
             }
         };
         if !readable {
+            let mut ver = base_verification;
+            ver.policy_readback_ok = false;
+            ver.device_enforcement_verified = false;
+            ver.enforcement_partial_or_unverified = true;
+            ver.external_denial_observed = false;
+            ver.stage_code = "enforcement_unverified".into();
             return Ok(mk(
                 "unknown",
                 "Durum bilinmiyor",
@@ -2966,9 +3333,66 @@ impl AppService {
                 "The Windows policy could not be read; the real protection state is unknown."
                     .into(),
                 0,
+                ver,
             ));
         }
+        let connected_code28_names: Vec<String> = snap
+            .devices
+            .iter()
+            .filter(|d| d.present == Some(true) && d.problem_code == Some(28))
+            .map(|d| {
+                d.friendly_name
+                    .as_deref()
+                    .unwrap_or(&d.instance_id)
+                    .to_owned()
+            })
+            .collect();
         if !restrictions {
+            let mut ver = base_verification;
+            ver.policy_written = false;
+            ver.policy_readback_ok = false;
+            ver.device_enforcement_verified = false;
+            if ver.external_denial_observed {
+                let ext_count = u32::try_from(connected_code28_names.len()).unwrap_or(u32::MAX);
+                ver.policy_planned = false;
+                ver.enforcement_partial_or_unverified = false;
+                ver.stage_code = "external_denial_observed".into();
+                ver.verified_denied_devices = 0;
+                ver.unverified_or_accessible_denied_devices = ext_count;
+                ver.summary_tr = if connected_code28_names.is_empty() {
+                    "RustWard ilkesi uygulanmamışken harici Windows Kod 28 kurulum engeli gözlendi."
+                        .into()
+                } else {
+                    format!(
+                        "RustWard ilkesi uygulanmamışken harici Windows Kod 28 kurulum engeli gözlendi: {}.",
+                        connected_code28_names.join(", ")
+                    )
+                };
+                ver.summary_en = if connected_code28_names.is_empty() {
+                    "External Windows Code 28 installation denial observed while no RustWard policy is applied."
+                        .into()
+                } else {
+                    format!(
+                        "External Windows Code 28 installation denial observed outside RustWard: {}.",
+                        connected_code28_names.join(", ")
+                    )
+                };
+                return Ok(mk(
+                    "denial_observed",
+                    "Harici Windows engeli gözlendi (RustWard politikası uygulanmadı)",
+                    "External Windows denial observed (no RustWard policy applied)",
+                    ver.summary_tr.clone(),
+                    ver.summary_en.clone(),
+                    ext_count,
+                    ver,
+                ));
+            }
+            ver.enforcement_partial_or_unverified = ver.policy_planned;
+            if !ver.policy_planned {
+                ver.stage_code = "not_configured".into();
+            } else {
+                ver.stage_code = "policy_planned".into();
+            }
             return Ok(mk(
                 "inactive",
                 "Windows koruması etkin değil",
@@ -2976,6 +3400,7 @@ impl AppService {
                 "Windows'ta hiçbir Aygıt Yükleme Kısıtlaması kuralı yapılandırılmamış. RustWard kararları yalnızca simülasyondur.".into(),
                 "No Device Installation Restriction rule is configured in Windows. RustWard's decisions are simulations only.".into(),
                 0,
+                ver,
             ));
         }
         let denied: Vec<_> = obs
@@ -2985,6 +3410,31 @@ impl AppService {
             .collect();
         let n = u32::try_from(denied.len()).unwrap_or(u32::MAX);
         if denied.is_empty() {
+            let mut ver = base_verification;
+            ver.device_enforcement_verified = false;
+            ver.enforcement_partial_or_unverified = true;
+            if ver.external_denial_observed && !ver.policy_readback_ok {
+                let ext_count = u32::try_from(connected_code28_names.len()).unwrap_or(u32::MAX);
+                ver.stage_code = "external_denial_observed".into();
+                ver.verified_denied_devices = 0;
+                ver.unverified_or_accessible_denied_devices = ext_count;
+                return Ok(mk(
+                    "denial_observed",
+                    "Harici Windows engeli gözlendi (RustWard politikası doğrulanmadı)",
+                    "External Windows denial observed (not a verified RustWard policy)",
+                    "Bağlı bir aygıtta Windows kurulum engeli gözlendi ancak bu engel eşleşen bir RustWard politikasıyla doğrulanmadı.".into(),
+                    "Windows installation denial is observed on a connected device, but it is not matched/verified under a RustWard policy.".into(),
+                    ext_count,
+                    ver,
+                ));
+            }
+            if ver.stage_code == "device_enforcement_verified" {
+                ver.stage_code = if ver.policy_readback_ok {
+                    "policy_readback_ok".into()
+                } else {
+                    "enforcement_unverified".into()
+                };
+            }
             return Ok(mk(
                 "configured_unverified",
                 "Politika yapılandırılmış, doğrulanmadı",
@@ -2992,17 +3442,25 @@ impl AppService {
                 "Windows'ta bir kısıtlama kuralı var ama bağlı hiçbir cihazda gerçek bir kurulum engeli gözlenmedi.".into(),
                 "A Windows restriction rule exists, but no real installation denial is observed on a connected device.".into(),
                 0,
+                ver,
             ));
         }
         let names: Vec<String> = denied.iter().map(|d| d.name.clone()).collect();
 
-        // Check if compound policy is currently applied and active in Windows
-        let compound_verified = compound_plan_opt.as_ref().is_some_and(|plan| {
-            plan.is_applied
-                && (!plan.compiled.deny_hardware_ids.is_empty()
-                    || !plan.compiled.deny_instance_ids.is_empty()
-                    || !plan.compiled.deny_device_classes.is_empty())
-        });
+        // Check if compound policy is fully verified with zero unblocked denied/disabled USB storage targets.
+        // Only apply compound classification ahead of guided sessions when an approved compound policy exists
+        // or no legacy guided session is active.
+        let guided_session_exists = Self::active_session(g)?.is_some();
+        let compound_verified = (has_approved_compound || !guided_session_exists)
+            && compound_plan_opt.as_ref().is_some_and(|plan| {
+                plan.status == AuthoritativePolicyStatus::VerifiedInWindows
+                    && plan.verification.device_enforcement_verified
+                    && plan.os_supported
+                    && plan.verification.unverified_or_accessible_denied_devices == 0
+                    && (!plan.compiled.deny_hardware_ids.is_empty()
+                        || !plan.compiled.deny_instance_ids.is_empty()
+                        || !plan.compiled.deny_device_classes.is_empty())
+            });
 
         if compound_verified {
             return Ok(mk(
@@ -3018,6 +3476,28 @@ impl AppService {
                     names.join(", ")
                 ),
                 n,
+                base_verification,
+            ));
+        }
+
+        if has_approved_compound {
+            let mut ver = base_verification;
+            ver.device_enforcement_verified = false;
+            ver.enforcement_partial_or_unverified = true;
+            return Ok(mk(
+                "configured_unverified",
+                "Kısmi / Doğrulanmamış Windows Koruması",
+                "Partial / Unverified Windows Protection",
+                format!(
+                    "Windows şu cihaz(lar)ı engelliyor ({}) ancak politika geri okuma sapması, uyumsuz OS sürümü veya erişilebilir kalan diğer hedeflenen USB depolama aygıtları nedeniyle tam koruma henüz doğrulanmadı.",
+                    names.join(", ")
+                ),
+                format!(
+                    "Windows is blocking ({}) but full enforcement is NOT verified due to policy drift, unsupported OS edition/build, or other targeted USB storage devices remaining accessible.",
+                    names.join(", ")
+                ),
+                n,
+                ver,
             ));
         }
 
@@ -3035,6 +3515,42 @@ impl AppService {
                 applied && denied.iter().any(|d| device_key(&d.instance_id) == key)
             }
         });
+        let session_ver = if verified {
+            rustward_enforcement::compound_policy::VerificationStagesView {
+                policy_planned: true,
+                policy_written: true,
+                policy_readback_ok: true,
+                device_enforcement_verified: true,
+                enforcement_partial_or_unverified: false,
+                external_denial_observed: false,
+                stage_code: "device_enforcement_verified".into(),
+                verified_denied_devices: n,
+                unverified_or_accessible_denied_devices: 0,
+                summary_tr: format!("Windows aygıt kurulumunu engelliyor: {}.", names.join(", ")),
+                summary_en: format!(
+                    "Windows denies device installation of: {}.",
+                    names.join(", ")
+                ),
+            }
+        } else {
+            // Never fabricate planned/written/readback stages when denial occurred outside RustWard.
+            let mut ver = base_verification;
+            ver.device_enforcement_verified = false;
+            ver.enforcement_partial_or_unverified = true;
+            ver.external_denial_observed = true;
+            ver.stage_code = "external_denial_observed".into();
+            ver.verified_denied_devices = 0;
+            ver.unverified_or_accessible_denied_devices = n;
+            ver.summary_tr = format!(
+                "RustWard oturumu dışında kurulum engeli gözlendi: {}.",
+                names.join(", ")
+            );
+            ver.summary_en = format!(
+                "Installation denial observed outside RustWard session: {}.",
+                names.join(", ")
+            );
+            ver
+        };
         if verified && profile_verified {
             return Ok(mk(
                 "verified_active",
@@ -3049,6 +3565,7 @@ impl AppService {
                     names.join(", ")
                 ),
                 n,
+                session_ver,
             ));
         }
         if verified {
@@ -3065,6 +3582,7 @@ impl AppService {
                     names.join(", ")
                 ),
                 n,
+                session_ver,
             ))
         } else {
             Ok(mk(
@@ -3080,6 +3598,7 @@ impl AppService {
                     names.join(", ")
                 ),
                 n,
+                session_ver,
             ))
         }
     }

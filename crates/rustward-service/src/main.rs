@@ -213,8 +213,9 @@ fn console(a: &ConsoleArgs) -> Result<(), String> {
         }
         None => ServicePaths::development(),
     };
-    let (mut runtime, _app) =
+    let (mut runtime, app) =
         build_runtime(&paths, a.synthetic, BackendKind::WindowsService, "dev_temp")?;
+    let _ = app.refresh_inventory();
     eprintln!(
         "RustWard service (console mode). ENFORCEMENT: NOT ACTIVE. database: {} inventory: {}",
         paths.database.display(),

@@ -27,6 +27,8 @@ pub const RESTRICTIONS_KEY: &str =
 /// Minimum Windows 10 2004/20H2/21H2/22H2 UBR family with layered evaluation
 /// (Microsoft: 2004 needs KB5004296, build 19041.1151). 19042-19045 share the
 /// servicing branch with 19041; the same UBR threshold is applied.
+pub const MIN_LAYERING_UBR_17763: u32 = 2145;
+pub const MIN_LAYERING_UBR_18362: u32 = 1714;
 pub const MIN_LAYERING_UBR_19041: u32 = 1151;
 
 /// The dry-run Device Installation Restrictions provider.
@@ -67,6 +69,20 @@ fn pre(id: &str, en: &str, tr: &str, status: PreconditionStatus) -> Precondition
 fn layering_supported(build: Option<(u32, u32)>) -> PreconditionStatus {
     match build {
         None => PreconditionStatus::Unknown,
+        Some((17763, ubr)) => {
+            if ubr >= MIN_LAYERING_UBR_17763 {
+                PreconditionStatus::Met
+            } else {
+                PreconditionStatus::NotMet
+            }
+        }
+        Some((18362 | 18363, ubr)) => {
+            if ubr >= MIN_LAYERING_UBR_18362 {
+                PreconditionStatus::Met
+            } else {
+                PreconditionStatus::NotMet
+            }
+        }
         Some((b, ubr)) if (19041..=19045).contains(&b) => {
             if ubr >= MIN_LAYERING_UBR_19041 {
                 PreconditionStatus::Met
@@ -453,16 +469,36 @@ mod tests {
     #[test]
     fn layering_build_thresholds() {
         assert_eq!(
+            layering_supported(Some((17763, 2145))),
+            PreconditionStatus::Met
+        );
+        assert_eq!(
+            layering_supported(Some((17763, 2144))),
+            PreconditionStatus::NotMet
+        );
+        assert_eq!(
+            layering_supported(Some((18362, 1714))),
+            PreconditionStatus::Met
+        );
+        assert_eq!(
+            layering_supported(Some((18363, 1714))),
+            PreconditionStatus::Met
+        );
+        assert_eq!(
+            layering_supported(Some((18363, 1713))),
+            PreconditionStatus::NotMet
+        );
+        assert_eq!(
             layering_supported(Some((19045, 1151))),
             PreconditionStatus::Met
         );
         assert_eq!(
-            layering_supported(Some((22631, 1))),
-            PreconditionStatus::Met
+            layering_supported(Some((19041, 1150))),
+            PreconditionStatus::NotMet
         );
         assert_eq!(
-            layering_supported(Some((18363, 9999))),
-            PreconditionStatus::NotMet
+            layering_supported(Some((22631, 1))),
+            PreconditionStatus::Met
         );
         assert_eq!(layering_supported(None), PreconditionStatus::Unknown);
     }

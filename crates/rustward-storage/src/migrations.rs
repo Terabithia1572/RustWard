@@ -176,6 +176,13 @@ ALTER TABLE approved_compound_policy ADD COLUMN deny_instance_ids_json TEXT NOT 
 ALTER TABLE approved_compound_policy ADD COLUMN deny_device_classes_json TEXT NOT NULL DEFAULT '[]';
 ",
     ),
+    (
+        5,
+        r"
+-- Persist pre-RustWard lossless PolicySnapshot baseline JSON for non-destructive rollback.
+ALTER TABLE approved_compound_policy ADD COLUMN baseline_snapshot_json TEXT;
+",
+    ),
 ];
 
 /// Latest schema version known to this build.

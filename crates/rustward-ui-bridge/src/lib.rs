@@ -92,14 +92,31 @@ mod dev {
                         "policy inspection requires Windows (disabled in isolated test)".into(),
                     ))),
                 Some(path) => {
-                    let text = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("RUSTWARD_DEV_POLICY_CAPTURE: {e}"))?;
+                    let candidate = std::path::PathBuf::from(&path);
+                    let resolved = if candidate.is_relative() && !candidate.exists() {
+                        let repo_candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("../..")
+                            .join(&candidate);
+                        if repo_candidate.exists() {
+                            repo_candidate
+                        } else {
+                            candidate
+                        }
+                    } else {
+                        candidate
+                    };
+                    let text = std::fs::read_to_string(&resolved).map_err(|e| {
+                        format!("RUSTWARD_DEV_POLICY_CAPTURE ({}): {e}", resolved.display())
+                    })?;
                     let captured = serde_json::from_str(&text)
                         .map_err(|e| format!("RUSTWARD_DEV_POLICY_CAPTURE: {e}"))?;
                     app.with_policy_source(Box::new(rustward_app::StaticPolicySource(captured)))
                 }
                 None => app,
             };
+            if cfg!(windows) && !force_empty {
+                let _ = app.refresh_inventory();
+            }
             let account = std::env::var("USERNAME")
                 .or_else(|_| std::env::var("USER"))
                 .unwrap_or_else(|_| "developer".into());
@@ -236,7 +253,10 @@ impl Bridge {
 
 #[cfg(any(windows, feature = "host-typecheck"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-fn call_service_pipe(request: Request, auth_token: Option<String>) -> Result<ResponseBody, IpcError> {
+fn call_service_pipe(
+    request: Request,
+    auth_token: Option<String>,
+) -> Result<ResponseBody, IpcError> {
     use std::time::Duration;
 
     use rustward_ipc::messages::AccessLevel;

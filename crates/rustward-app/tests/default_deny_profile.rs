@@ -10,7 +10,7 @@ use rustward_app::{
     AppConfig, AppService, BackendKind, InventorySource, PolicySource, default_policy_state,
 };
 use rustward_core::device::DeviceSnapshot;
-use rustward_enforcement::policy_inspect::CapturedPolicy;
+use rustward_enforcement::policy_inspect::{CapturedPolicy, SetupApiDenialRecord};
 use rustward_enforcement::policy_state::{PolicySnapshot, RegData};
 use rustward_ipc::messages::{AccessLevel, Request, ResponseBody};
 use rustward_ipc::rpc::Handler;
@@ -31,7 +31,27 @@ impl InventorySource for Inv {
 }
 
 #[derive(Clone)]
-struct Pol(Arc<Mutex<PolicySnapshot>>);
+struct Pol(
+    Arc<Mutex<PolicySnapshot>>,
+    Arc<Mutex<Vec<SetupApiDenialRecord>>>,
+);
+impl Pol {
+    fn set_denial(&self, instance_id: &str, active: bool) {
+        let upper = instance_id.to_ascii_uppercase();
+        let mut denials = self.1.lock().unwrap();
+        denials.retain(|r| !r.instance_id.eq_ignore_ascii_case(&upper));
+        if active {
+            denials.push(SetupApiDenialRecord {
+                instance_id: upper,
+                section_start: Some("2026/11/14 12:00:00.000".into()),
+                error_detail: Some(
+                    "Error 0xe0000248: The installation of this device is forbidden by system policy."
+                        .into(),
+                ),
+            });
+        }
+    }
+}
 impl PolicySource for Pol {
     fn capture(&self, now_ms: i64) -> Result<CapturedPolicy, String> {
         let values = self.0.lock().unwrap().clone();
@@ -39,6 +59,8 @@ impl PolicySource for Pol {
             captured_ms: now_ms,
             key_present: !values.values.is_empty(),
             values,
+            setupapi_log_readable: true,
+            setupapi_active_denials: self.1.lock().unwrap().clone(),
             ..CapturedPolicy::default()
         })
     }
@@ -94,7 +116,10 @@ fn rig() -> Rig {
     let inv = Inv(Arc::new(Mutex::new(
         DeviceSnapshot::from_json(&j.to_string()).unwrap(),
     )));
-    let pol = Pol(Arc::new(Mutex::new(PolicySnapshot::default())));
+    let pol = Pol(
+        Arc::new(Mutex::new(PolicySnapshot::default())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
     let s = AppService::new(
         Store::open_in_memory(clock.clone()).unwrap(),
         clock,
@@ -121,15 +146,25 @@ impl Rig {
         self.call(Request::RefreshInventory, true).unwrap();
     }
     fn kingston(&self, present: bool, problem: Option<u32>) {
-        let mut s = self.inv.0.lock().unwrap();
-        let d = s
-            .devices
-            .iter_mut()
-            .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_KINGSTON"))
-            .unwrap();
-        d.present = Some(present);
-        d.problem_code = problem;
-        drop(s);
+        let id = {
+            let mut s = self.inv.0.lock().unwrap();
+            let d = s
+                .devices
+                .iter_mut()
+                .find(|d| d.instance_id.starts_with("USBSTOR\\DISK&VEN_KINGSTON"))
+                .unwrap();
+            d.present = Some(present);
+            d.problem_code = problem;
+            if problem == Some(28) {
+                d.service = None;
+                d.drive_letters.clear();
+                d.volume_paths.clear();
+            } else {
+                d.service = Some("disk".into());
+            }
+            d.instance_id.clone()
+        };
+        self.pol.set_denial(&id, problem == Some(28));
         self.refresh();
     }
 }

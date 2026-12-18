@@ -140,9 +140,7 @@ pub fn text(en: &str) -> String {
         "Bulk manufacturer update applied successfully." => {
             t("Toplu üretici güncellemesi başarıyla uygulandı.")
         }
-        "Device restarted successfully" => {
-            t("Aygıt başarıyla yeniden başlatıldı")
-        }
+        "Device restarted successfully" => t("Aygıt başarıyla yeniden başlatıldı"),
         _ => String::new(),
     };
     if !out.is_empty() {
@@ -376,17 +374,22 @@ pub fn change(action: &str, brand_id: &str, summary_en: &str, names: Names<'_>) 
                     "Toplu işlem ile {} üreticinin tamamı izinli durumuna getirildi.",
                     nth(&numbers(summary_en), 0)
                 )
-            } else if summary_en.contains("explicitly denied") || summary_en.contains("explicit_deny_all") {
+            } else if summary_en.contains("explicitly denied")
+                || summary_en.contains("explicit_deny_all")
+            {
                 format!(
                     "Toplu işlem ile {} üreticinin tamamı açıkça reddedilenler listesine alındı.",
                     nth(&numbers(summary_en), 0)
                 )
-            } else if summary_en.contains("default-deny") || summary_en.contains("default_deny_selected") {
+            } else if summary_en.contains("default-deny")
+                || summary_en.contains("default_deny_selected")
+            {
                 format!(
                     "Toplu işlem ile Varsayılan Ret (Allowlist) modunda {} seçili izinli üretici etkinleştirildi.",
                     nth(&numbers(summary_en), 0)
                 )
-            } else if summary_en.contains("unknown") || summary_en.contains("block_unknown_devices") {
+            } else if summary_en.contains("unknown") || summary_en.contains("block_unknown_devices")
+            {
                 "Bilinmeyen ve doğrulanmamış USB depolama aygıtları için Varsayılan Ret modu etkinleştirildi.".into()
             } else {
                 format!(

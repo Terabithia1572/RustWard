@@ -770,6 +770,7 @@ export const tr = {
   "dash.cat.protection_active": "GPO Koruma Etkin ve Doğrulandı",
   "dash.cat.policy_applied_no_target": "GPO Politikası Uygulandı (Hedef Cihaz Bağlı Değil)",
   "dash.cat.protection_partial": "Kısmi Uygulama / Senkronizasyon Bekliyor",
+  "dash.cat.external_denial_observed": "Harici Windows Engeli Gözlendi (RustWard Politikası Etkin Değil)",
   "dash.cat.pending_apply": "Değişiklikler Windows'a Uygulanmayı Bekliyor",
   "dash.cat.protection_inactive": "Windows USB Kısıtlama Politikası Etkin Değil",
 
@@ -827,6 +828,14 @@ export const tr = {
   "devices.driveLetters": "Sürücü",
   "devices.busType": "Veri Yolu",
   "devices.systemDiskProtected": "Sistem Diski (Korunuyor)",
+  "verification.title": "5 Aşamalı Doğrulama Durumu",
+  "verification.stage.planned": "1. Politika Planlandı",
+  "verification.stage.written": "2. GPO Yazıldı",
+  "verification.stage.readback": "3. Geri Okundu",
+  "verification.stage.deviceVerified": "4. Aygıt Kısıtı Doğrulandı",
+  "verification.stage.partialOrUnverified": "5. Kısmi / Doğrulanmadı",
+  "verification.stage.externalDenial": "Harici Windows Engeli (RustWard Dışı)",
+  "verification.counts": "Doğrulanan: {verified} · Doğrulanmamış / Erişilebilir: {unverified}",
 } as const;
 
 export type TKey = keyof typeof tr;

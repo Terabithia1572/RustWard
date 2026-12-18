@@ -97,10 +97,11 @@ fn read_values(key: &Key, key_path: &str, out: &mut PolicySnapshot, errors: &mut
             ERROR_SUCCESS => {
                 let value_name = name(&name_buf, name_len as usize);
                 let bytes = &data[..(data_len as usize).min(data.len())];
-                out.values.insert(
-                    ValueRef::new(key_path, &value_name),
-                    decode(reg_type, bytes),
-                );
+                let vref = ValueRef::new(key_path, &value_name);
+                if reg_type == crate::regdecode::T_EXPAND_SZ {
+                    out.value_types.insert(vref.clone(), reg_type);
+                }
+                out.values.insert(vref, decode(reg_type, bytes));
             }
             ERROR_NO_MORE_ITEMS => return,
             e => {

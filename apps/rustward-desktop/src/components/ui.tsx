@@ -49,10 +49,21 @@ const tones: Record<Tone, string> = {
   synthetic: "bg-violet-50 text-violet-800 ring-violet-200 dark:bg-violet-950 dark:text-violet-300 dark:ring-violet-900",
 };
 
-export function Badge({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
+export function Badge({
+  tone = "neutral",
+  children,
+  title,
+  "data-testid": testId,
+}: {
+  tone?: Tone;
+  children: ReactNode;
+  title?: string;
+  "data-testid"?: string;
+}) {
   return (
     <span
       title={title}
+      data-testid={testId}
       className={`inline-flex max-w-full items-center gap-1 whitespace-normal break-words rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${tones[tone]}`}
     >
       {children}

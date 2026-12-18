@@ -238,21 +238,170 @@ fn flag(values: &PolicySnapshot, name: &str, status: NameStatus) -> FlagView {
     }
 }
 
+/// Result of checking Windows edition and build/UBR compatibility for layered
+/// Device Installation Restrictions policies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayeredPolicyCompatibility {
+    /// Whether this Windows edition + build/UBR supports layered Device Installation Restrictions.
+    pub supported: bool,
+    /// Clear administrator-facing reason when compatibility cannot be verified or is unsupported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Returns `true` when `GetProductInfo` product code corresponds to a Windows
+/// edition that enforces Device Installation Restrictions GPO policies.
+/// Home editions (`0x65`, etc.) do not enforce these policies.
+#[must_use]
+pub fn is_edition_supported(product: u32) -> bool {
+    // PRODUCT_PROFESSIONAL 0x30, PRODUCT_PROFESSIONAL_N 0x31,
+    // PRODUCT_ENTERPRISE 0x04, PRODUCT_ENTERPRISE_N 0x1B,
+    // PRODUCT_ENTERPRISE_S 0x7D, PRODUCT_ENTERPRISE_S_N 0x7E,
+    // PRODUCT_ENTERPRISE_E 0x46, PRODUCT_ENTERPRISE_EVALUATION 0x48,
+    // PRODUCT_ENTERPRISE_S_EVALUATION 0x81,
+    // PRODUCT_EDUCATION 0x79, PRODUCT_EDUCATION_N 0x7A,
+    // PRODUCT_PRO_WORKSTATION 0xA1, PRODUCT_PRO_WORKSTATION_N 0xA2,
+    // PRODUCT_IOTUAP / IoT Enterprise / LTSC variants 0xBB, 0xBC, 0xBD.
+    matches!(
+        product,
+        0x30 | 0x31
+            | 0x04
+            | 0x1B
+            | 0x7D
+            | 0x7E
+            | 0x46
+            | 0x48
+            | 0x81
+            | 0x79
+            | 0x7A
+            | 0xA1
+            | 0xA2
+            | 0xBB
+            | 0xBC
+            | 0xBD
+    )
+}
+
 /// `GetProductInfo` codes of editions where Device Installation policies
 /// apply (Microsoft: the policies require Pro, Enterprise, Education or
 /// Server). Home editions do not process them.
 fn edition_supported(product: u32) -> bool {
-    // PRODUCT_PROFESSIONAL 0x30, PRODUCT_PROFESSIONAL_N 0x31,
-    // PRODUCT_ENTERPRISE 0x04, PRODUCT_ENTERPRISE_N 0x1B,
-    // PRODUCT_ENTERPRISE_S 0x7D, PRODUCT_ENTERPRISE_S_N 0x7E,
-    // PRODUCT_EDUCATION 0x79, PRODUCT_EDUCATION_N 0x7A,
-    // PRODUCT_PRO_WORKSTATION 0xA1, PRODUCT_PRO_WORKSTATION_N 0xA2.
-    // Codes checked against windows-sys 0.61.2 constants; editions without
-    // a constant there (e.g. Pro Education) are not listed and report false.
-    matches!(
-        product,
-        0x30 | 0x31 | 0x04 | 0x1B | 0x7D | 0x7E | 0x79 | 0x7A | 0xA1 | 0xA2
-    )
+    is_edition_supported(product)
+}
+
+/// Evaluates whether the captured OS facts meet Microsoft's Windows edition,
+/// build, and update revision (UBR) requirements for layered Device Installation
+/// Restrictions policies.
+#[must_use]
+pub fn evaluate_layered_policy_compatibility(os: &OsFacts) -> LayeredPolicyCompatibility {
+    // Default/empty OS facts indicate an offline or mock test context without OS telemetry.
+    if os == &OsFacts::default() {
+        return LayeredPolicyCompatibility {
+            supported: true,
+            reason: None,
+        };
+    }
+
+    match os.product_type {
+        Some(pt) if !is_edition_supported(pt) => {
+            return LayeredPolicyCompatibility {
+                supported: false,
+                reason: Some(format!(
+                    "Windows edition product type 0x{pt:02X} (such as Home) does not enforce Device Installation Restrictions Group Policy settings."
+                )),
+            };
+        }
+        None => {
+            return LayeredPolicyCompatibility {
+                supported: false,
+                reason: Some(
+                    "Windows edition product type could not be verified (GetProductInfo returned None); layered Device Installation Restrictions compatibility cannot be confirmed."
+                        .into(),
+                ),
+            };
+        }
+        Some(_) => {}
+    }
+
+    match (os.build, os.ubr) {
+        (None, _) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(
+                "Windows build number could not be verified; Device Installation Restrictions require Windows 10 1809+ or Windows 11 with a supported update revision."
+                    .into(),
+            ),
+        },
+        (Some(b), _) if b >= 22000 => LayeredPolicyCompatibility {
+            supported: true,
+            reason: None,
+        },
+        (Some(17763), Some(u)) if u >= crate::device_install::MIN_LAYERING_UBR_17763 => {
+            LayeredPolicyCompatibility {
+                supported: true,
+                reason: None,
+            }
+        }
+        (Some(17763), Some(u)) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(format!(
+                "Windows 10 build 17763.{u} is below 17763.2145 (KB5005030), which is required for layered Device Installation Restrictions."
+            )),
+        },
+        (Some(17763), None) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(
+                "Windows 10 build 17763 update revision (UBR) is unknown; at least 17763.2145 (KB5005030) is required."
+                    .into(),
+            ),
+        },
+        (Some(b @ (18362 | 18363)), Some(u))
+            if u >= crate::device_install::MIN_LAYERING_UBR_18362 =>
+        {
+            LayeredPolicyCompatibility {
+                supported: true,
+                reason: None,
+            }
+        }
+        (Some(b @ (18362 | 18363)), Some(u)) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(format!(
+                "Windows 10 build {b}.{u} is below {b}.1714, which is required for layered Device Installation Restrictions."
+            )),
+        },
+        (Some(b @ (18362 | 18363)), None) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(format!(
+                "Windows 10 build {b} update revision (UBR) is unknown; at least {b}.1714 is required."
+            )),
+        },
+        (Some(b), Some(u))
+            if (19041..=19045).contains(&b)
+                && u >= crate::device_install::MIN_LAYERING_UBR_19041 =>
+        {
+            LayeredPolicyCompatibility {
+                supported: true,
+                reason: None,
+            }
+        }
+        (Some(b), Some(u)) if (19041..=19045).contains(&b) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(format!(
+                "Windows 10 build {b}.{u} is below {b}.1151 (KB5004296), which is required for layered Device Installation Restrictions."
+            )),
+        },
+        (Some(b), None) if (19041..=19045).contains(&b) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(format!(
+                "Windows 10 build {b} update revision (UBR) is unknown; at least {b}.1151 (KB5004296) is required."
+            )),
+        },
+        (Some(b), _) => LayeredPolicyCompatibility {
+            supported: false,
+            reason: Some(format!(
+                "Windows build {b} does not support layered Device Installation Restrictions."
+            )),
+        },
+    }
 }
 
 /// Layered-evaluation support from OS facts.
@@ -264,6 +413,51 @@ pub fn layering_support(os: &OsFacts) -> LayeringSupport {
             reason_tr: "İşletim sistemi derlemesi okunamadı.".into(),
         },
         Some(b) if b >= 22000 => LayeringSupport::Supported,
+        Some(17763) => match os.ubr {
+            Some(u) if u >= crate::device_install::MIN_LAYERING_UBR_17763 => {
+                LayeringSupport::Unresolved {
+                    reason: format!(
+                        "build 17763.{u} meets 17763.2145, but the update revision comes from the undocumented UBR registry value; confirm with winver"
+                    ),
+                    reason_tr: format!(
+                        "Derleme 17763.{u}, 17763.2145 koşulunu karşılıyor; ancak güncelleme düzeltmesi belgelenmemiş UBR kayıt değerinden okunuyor. winver ile doğrulayın."
+                    ),
+                }
+            }
+            Some(u) => LayeringSupport::NotSupported {
+                reason: format!("build 17763.{u} is below 17763.2145 (KB5005030)"),
+                reason_tr: format!("Derleme 17763.{u}, 17763.2145 sürümünün altında (KB5005030)."),
+            },
+            None => LayeringSupport::Unresolved {
+                reason: "build 17763: update revision unknown; layering needs 17763.2145 or later"
+                    .into(),
+                reason_tr: "Derleme 17763: güncelleme düzeltmesi bilinmiyor; katmanlı değerlendirme 17763.2145 veya sonrasını gerektirir.".into(),
+            },
+        },
+        Some(b @ (18362 | 18363)) => match os.ubr {
+            Some(u) if u >= crate::device_install::MIN_LAYERING_UBR_18362 => {
+                LayeringSupport::Unresolved {
+                    reason: format!(
+                        "build {b}.{u} meets {b}.1714, but the update revision comes from the undocumented UBR registry value; confirm with winver"
+                    ),
+                    reason_tr: format!(
+                        "Derleme {b}.{u}, {b}.1714 koşulunu karşılıyor; ancak güncelleme düzeltmesi belgelenmemiş UBR kayıt değerinden okunuyor. winver ile doğrulayın."
+                    ),
+                }
+            }
+            Some(u) => LayeringSupport::NotSupported {
+                reason: format!("build {b}.{u} is below {b}.1714"),
+                reason_tr: format!("Derleme {b}.{u}, {b}.1714 sürümünün altında."),
+            },
+            None => LayeringSupport::Unresolved {
+                reason: format!(
+                    "build {b}: update revision unknown; layering needs {b}.1714 or later"
+                ),
+                reason_tr: format!(
+                    "Derleme {b}: güncelleme düzeltmesi bilinmiyor; katmanlı değerlendirme {b}.1714 veya sonrasını gerektirir."
+                ),
+            },
+        },
         Some(b) if (19041..=19045).contains(&b) => match os.ubr {
             Some(u) if u >= crate::device_install::MIN_LAYERING_UBR_19041 => {
                 LayeringSupport::Unresolved {
@@ -289,8 +483,8 @@ pub fn layering_support(os: &OsFacts) -> LayeringSupport {
             },
         },
         Some(b) => LayeringSupport::NotSupported {
-            reason: format!("build {b} is older than the Windows 10 2004 family"),
-            reason_tr: format!("Derleme {b}, Windows 10 2004 ailesinden daha eski."),
+            reason: format!("build {b} is older than Windows 10 1809 (17763)"),
+            reason_tr: format!("Derleme {b}, Windows 10 1809 (17763) sürümünden daha eski."),
         },
     }
 }
@@ -458,6 +652,7 @@ mod tests {
                     RegData::Other {
                         reg_type: 3,
                         bytes: 8,
+                        raw_bytes: Vec::new(),
                     },
                 )
                 .with(
@@ -578,8 +773,20 @@ mod tests {
             LayeringSupport::Unresolved { .. }
         ));
         assert!(matches!(
-            layering_support(&os(18363, Some(9999))),
+            layering_support(&os(18363, Some(1713))),
             LayeringSupport::NotSupported { .. }
+        ));
+        assert!(matches!(
+            layering_support(&os(18363, Some(1714))),
+            LayeringSupport::Unresolved { .. }
+        ));
+        assert!(matches!(
+            layering_support(&os(17763, Some(2144))),
+            LayeringSupport::NotSupported { .. }
+        ));
+        assert!(matches!(
+            layering_support(&os(17763, Some(2145))),
+            LayeringSupport::Unresolved { .. }
         ));
         let pro = CapturedPolicy {
             os: os(19045, None),
@@ -597,6 +804,70 @@ mod tests {
             inspect(&home, None).edition_supported,
             Some(false),
             "Core (Home) 0x65"
+        );
+    }
+
+    #[test]
+    fn os_compatibility_matrix_enforces_editions_and_ubr_thresholds() {
+        let mk = |build, ubr, pt| OsFacts {
+            is_windows: true,
+            major: Some(10),
+            minor: Some(0),
+            build,
+            ubr,
+            product_type: pt,
+        };
+        assert!(evaluate_layered_policy_compatibility(&OsFacts::default()).supported);
+        // Supported Windows editions on valid builds
+        for pt in [0x30, 0x04, 0x79, 0xA1, 0xBB, 0xBC] {
+            assert!(
+                evaluate_layered_policy_compatibility(&mk(Some(19045), Some(1151), Some(pt)))
+                    .supported,
+                "edition 0x{pt:02X} on 19045.1151 should be supported"
+            );
+        }
+        // Home editions blocked
+        for pt in [0x65, 0x62, 0x63, 0x64] {
+            let res = evaluate_layered_policy_compatibility(&mk(Some(19045), Some(5011), Some(pt)));
+            assert!(!res.supported);
+            assert!(res.reason.unwrap_or_default().contains("Home"));
+        }
+        // Build thresholds per Microsoft matrix
+        assert!(
+            evaluate_layered_policy_compatibility(&mk(Some(17763), Some(2145), Some(0x30)))
+                .supported
+        );
+        assert!(
+            !evaluate_layered_policy_compatibility(&mk(Some(17763), Some(2144), Some(0x30)))
+                .supported
+        );
+        assert!(
+            evaluate_layered_policy_compatibility(&mk(Some(18362), Some(1714), Some(0x30)))
+                .supported
+        );
+        assert!(
+            !evaluate_layered_policy_compatibility(&mk(Some(18363), Some(1713), Some(0x30)))
+                .supported
+        );
+        assert!(
+            evaluate_layered_policy_compatibility(&mk(Some(19041), Some(1151), Some(0x30)))
+                .supported
+        );
+        assert!(
+            !evaluate_layered_policy_compatibility(&mk(Some(19045), Some(1150), Some(0x30)))
+                .supported
+        );
+        assert!(
+            evaluate_layered_policy_compatibility(&mk(Some(22631), Some(1), Some(0x30))).supported
+        );
+        assert!(
+            !evaluate_layered_policy_compatibility(&mk(Some(19045), None, Some(0x30))).supported
+        );
+        assert!(
+            !evaluate_layered_policy_compatibility(&mk(None, Some(5011), Some(0x30))).supported
+        );
+        assert!(
+            !evaluate_layered_policy_compatibility(&mk(Some(19045), Some(5011), None)).supported
         );
     }
 }

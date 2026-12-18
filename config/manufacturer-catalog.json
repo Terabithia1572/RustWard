@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": "2026.11.12-v1.0.0",
+  "catalog_version": "2026.11.16-v1.2.3",
   "brands": [
     {
       "id": "sandisk",
@@ -1201,7 +1201,7 @@
           "note": "Genel depolama kimliği — asla AllowDeviceIDs veya marka ret kuralına eklenmez."
         },
         {
-          "value": "gisa",
+          "value": "GISA",
           "category": "unverified_token",
           "verification": "unverified",
           "source": "Short unverified candidate string",
@@ -1209,7 +1209,7 @@
           "note": "Doğrulanmamış kısa belirteç; donanım doğrulaması olmadan aktif kurala alınmaz."
         },
         {
-          "value": "pola",
+          "value": "POLA",
           "category": "unverified_token",
           "verification": "unverified",
           "source": "Short unverified candidate string",

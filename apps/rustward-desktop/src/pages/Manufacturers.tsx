@@ -42,8 +42,10 @@ import {
   Toggle,
   inputClass,
 } from "../components/ui";
+import { VerificationStagesStrip } from "../components/VerificationStagesStrip";
 import { useI18n, type Translate } from "../i18n";
 import { useAction, useApi, useAuth, useResource } from "../lib/hooks";
+import { useDeviceEpoch } from "../lib/watch";
 
 const VERIFICATIONS: Verification[] = ["unverified", "public_registry", "vendor_documented", "lab_verified"];
 
@@ -286,8 +288,10 @@ function WindowsPolicyPlanSection({
           <div className="flex flex-wrap items-center gap-2">
             <Shield className="size-5 text-indigo-600 dark:text-indigo-400" aria-hidden />
             <span className="font-semibold">{t("manufacturers.plan.title")}</span>
-            {isApplied ? (
+            {isApplied && plan?.verification?.device_enforcement_verified ? (
               <Badge tone="success">{t("manufacturers.plan.enforcedBadge")}</Badge>
+            ) : isApplied ? (
+              <Badge tone="info">{t("manufacturers.status.applied_to_windows")}</Badge>
             ) : activeCount > 0 ? (
               <Badge tone="warning">{t("status.windowsPolicyActive")}</Badge>
             ) : (
@@ -330,6 +334,7 @@ function WindowsPolicyPlanSection({
       }
     >
       <div className="space-y-4 text-sm" data-testid="windows-policy-plan-section">
+        <VerificationStagesStrip verification={plan?.verification} />
         {plan?.blocker_reason && (
           <div className="rounded border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
             {pick(plan.blocker_reason.en, plan.blocker_reason.tr)}
@@ -970,10 +975,11 @@ export function ManufacturersPage() {
   const auth = useAuth();
   const readOnly = Boolean(auth?.auth_enforced && auth.authenticated && auth.current_user?.role === "read_only");
   const [tick, setTick] = useState(0);
-  const r = useResource((a) => a.manufacturers(), `m-${tick}`);
+  const epoch = useDeviceEpoch();
+  const r = useResource((a) => a.manufacturers(), `m-${tick}-${epoch}`);
   const history = useResource((a) => a.policyChanges(25), `h-${tick}`);
-  const compoundPlanRes = useResource((a) => a.compoundPolicyPlan(), `c-${tick}`);
-  const devicesRes = useResource((a) => a.devices(true), `d-${tick}`);
+  const compoundPlanRes = useResource((a) => a.compoundPolicyPlan(), `c-${tick}-${epoch}`);
+  const devicesRes = useResource((a) => a.devices(true), `d-${tick}-${epoch}`);
   const [editing, setEditing] = useState<ManufacturerView | "new" | null>(null);
   const [removing, setRemoving] = useState<ManufacturerView | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -988,20 +994,22 @@ export function ManufacturersPage() {
   const removeAction = useAction();
   const bulkAction = useAction();
   const modeAction = useAction();
-  const changed = (msg: string) => {
+  const changed = (msg: string, applyResult?: BulkManufacturerApplyResultView | null) => {
+    setLastApplyResult(applyResult ?? null);
     setNotice(msg);
     setTick((n) => n + 1);
   };
   const v = r.data;
   const plan = compoundPlanRes.data ?? null;
-  const retroactive = retroactiveChoice ?? plan?.observed.retroactive ?? true;
+  const retroactive = retroactiveChoice ?? plan?.compiled.retroactive ?? true;
   const enforcementMode: PolicyEnforcementMode =
     v?.enforcement_mode ?? plan?.enforcement_mode ?? "default_allow";
   const authoritativeStatus =
-    lastApplyResult?.status ?? v?.authoritative_status ?? plan?.status ?? "not_configured";
+    v?.authoritative_status ?? plan?.status ?? lastApplyResult?.status ?? "not_configured";
 
   const selectedAllowedBrandIds = useMemo(
-    () => (v?.manufacturers ?? []).filter((m) => m.allowed && !m.denied).map((m) => m.id),
+    () =>
+      (v?.manufacturers ?? []).filter((m) => m.allowed && m.enabled && !m.denied).map((m) => m.id),
     [v],
   );
 
@@ -1029,14 +1037,13 @@ export function ManufacturersPage() {
       }),
     );
     if (res) {
-      setLastApplyResult(res);
       setBulkPreview(null);
       const warns = pickList(res.warnings_en, res.warnings_tr);
       const summary = t("manufacturers.bulk.applied", {
         updated: res.manufacturers_updated,
         version: res.policy_version,
       });
-      changed(warns.length > 0 ? `${summary} ${warns.join(" ")}` : summary);
+      changed(warns.length > 0 ? `${summary} ${warns.join(" ")}` : summary, res);
     }
   };
 
@@ -1046,16 +1053,16 @@ export function ManufacturersPage() {
       api.setEnforcementMode({
         mode: nextMode,
         applyToWindows: true,
-        retroactive: false,
+        retroactive,
         expectedPolicyVersion: v.policy_version,
       }),
     );
     if (res) {
-      setLastApplyResult(res);
       changed(
         nextMode === "default_deny"
           ? t("manufacturers.mode.defaultDeny")
           : t("manufacturers.mode.defaultAllow"),
+        res,
       );
     }
   };
@@ -1067,17 +1074,17 @@ export function ManufacturersPage() {
         allowedBrandIds: selectedAllowedBrandIds,
         defaultDenyMode: true,
         applyToWindows: true,
-        retroactive: false,
+        retroactive,
         expectedPolicyVersion: v.policy_version,
       }),
     );
     if (res) {
-      setLastApplyResult(res);
       changed(
         t("manufacturers.bulk.applied", {
           updated: res.manufacturers_updated,
           version: res.policy_version,
         }),
+        res,
       );
     }
   };

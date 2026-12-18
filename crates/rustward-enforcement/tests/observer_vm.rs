@@ -40,7 +40,12 @@ fn applied_policy() -> PolicySnapshot {
         )
 }
 
-fn run(policy: PolicySnapshot, edit: impl Fn(&mut DeviceSnapshot)) -> Observation {
+fn run_with_setupapi(
+    policy: PolicySnapshot,
+    setupapi_log_readable: bool,
+    setupapi_active_denials: Vec<rustward_enforcement::policy_inspect::SetupApiDenialRecord>,
+    edit: impl Fn(&mut DeviceSnapshot),
+) -> Observation {
     let catalog = ValidatedCatalog::from_json(CATALOG).unwrap();
     let rw = ValidatedPolicy::from_json(POLICY, &catalog).unwrap();
     let mut snap = DeviceSnapshot::from_json(OBSERVED).unwrap();
@@ -49,9 +54,33 @@ fn run(policy: PolicySnapshot, edit: impl Fn(&mut DeviceSnapshot)) -> Observatio
         captured_ms: 1,
         key_present: !policy.values.is_empty(),
         values: policy,
+        setupapi_log_readable,
+        setupapi_active_denials,
         ..CapturedPolicy::default()
     };
     observe(&snap, &rw, &catalog, &captured)
+}
+
+fn run(policy: PolicySnapshot, edit: impl Fn(&mut DeviceSnapshot)) -> Observation {
+    run_with_setupapi(policy, false, vec![], edit)
+}
+
+fn run_verified_kingston(
+    policy: PolicySnapshot,
+    edit: impl Fn(&mut DeviceSnapshot),
+) -> Observation {
+    run_with_setupapi(
+        policy,
+        true,
+        vec![rustward_enforcement::policy_inspect::SetupApiDenialRecord {
+            instance_id:
+                "USBSTOR\\DISK&VEN_KINGSTON&PROD_DATATRAVELER_3.0&REV_\\SERIAL-REDACTED-KINGSTON&0"
+                    .into(),
+            section_start: Some("2026/11/07 12:00:00.000".into()),
+            error_detail: Some("Error 0xe0000248: forbidden".into()),
+        }],
+        edit,
+    )
 }
 
 fn dev<'a>(o: &'a Observation, prefix: &str) -> &'a ObservedDevice {
@@ -69,6 +98,11 @@ fn set_kingston(snap: &mut DeviceSnapshot, present: bool, problem: Option<u32>) 
         .unwrap();
     d.present = Some(present);
     d.problem_code = problem;
+    if problem.is_some() {
+        d.service = None;
+        d.drive_letters.clear();
+        d.volume_paths.clear();
+    }
 }
 
 #[test]
@@ -103,7 +137,15 @@ fn current_state_after_rollback_is_no_restriction_and_accessible() {
 
 #[test]
 fn observed_block_is_install_denied_but_access_not_verified() {
-    let o = run(applied_policy(), |s| set_kingston(s, true, Some(28)));
+    // Code 28 WITHOUT readable SetupAPI log + 0xE0000248 must NOT claim InstallDenied.
+    let unverified = run(applied_policy(), |s| set_kingston(s, true, Some(28)));
+    assert_eq!(
+        dev(&unverified, KINGSTON).evidence,
+        EvidenceLevel::PolicyOnly
+    );
+    assert_eq!(unverified.currently_denied().count(), 0);
+
+    let o = run_verified_kingston(applied_policy(), |s| set_kingston(s, true, Some(28)));
     let k = dev(&o, KINGSTON);
     assert!(k.states.contains(&S::WindowsInstallDenied));
     assert!(k.states.contains(&S::WindowsAccessNotVerified));
@@ -181,7 +223,7 @@ fn earlier_denial_is_history_once_the_policy_is_removed() {
         "history is not a current block"
     );
     // A current denial is not turned into history.
-    let o = run(applied_policy(), |s| set_kingston(s, true, Some(28)));
+    let o = run_verified_kingston(applied_policy(), |s| set_kingston(s, true, Some(28)));
     let mut k = dev(&o, KINGSTON).clone();
     attach_history(&mut k, Some(h));
     assert_eq!(k.history, None);

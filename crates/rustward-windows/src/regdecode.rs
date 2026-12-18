@@ -44,6 +44,7 @@ pub fn decode(reg_type: u32, bytes: &[u8]) -> RegData {
         other => RegData::Other {
             reg_type: other,
             bytes: bytes.len(),
+            raw_bytes: bytes.to_vec(),
         },
     }
 }
@@ -95,14 +96,16 @@ mod tests {
             decode(T_DWORD, &[1, 0]),
             RegData::Other {
                 reg_type: T_DWORD,
-                bytes: 2
+                bytes: 2,
+                raw_bytes: vec![1, 0],
             }
         );
         assert_eq!(
             decode(3, &[1, 2, 3]),
             RegData::Other {
                 reg_type: 3,
-                bytes: 3
+                bytes: 3,
+                raw_bytes: vec![1, 2, 3],
             }
         );
         // Missing terminator and odd byte counts are tolerated.

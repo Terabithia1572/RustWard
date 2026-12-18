@@ -3,6 +3,7 @@ import type { WindowsProtectionView } from "../api/types";
 import { BlockerList, SummaryTiles } from "../components/Assessment";
 import type { PageId } from "../App";
 import { Badge, Card, DecisionBadge, Empty, ErrorNotice, Loading, NotValidatedBanner, PageHeader, Stat, Button, type Tone } from "../components/ui";
+import { VerificationStagesStrip } from "../components/VerificationStagesStrip";
 import { useI18n } from "../i18n";
 import { useResource } from "../lib/hooks";
 import { useDeviceEpoch } from "../lib/watch";
@@ -46,11 +47,11 @@ export function ProtectionPanel({ p }: { p: WindowsProtectionView | undefined })
           <p className="text-sm text-slate-700 dark:text-slate-300">{p ? (lang === "tr" ? p.detail_tr : p.detail_en) : t("prot.legacy")}</p>
           <div className="flex flex-wrap gap-1.5 pt-1">
             <Badge tone={tone}>{tx("prot.state", state)}</Badge>
-            {(state === "verified_active" || state === "denial_observed") && (
-              <>
-                <Badge tone={tone}>{t("status.windowsBlockVerified")}</Badge>
-                {state !== "verified_active" && <Badge tone="warning">{t("status.accessNotVerified")}</Badge>}
-              </>
+            {state === "verified_active" && (
+              <Badge tone={tone}>{t("status.windowsBlockVerified")}</Badge>
+            )}
+            {state === "denial_observed" && (
+              <Badge tone="warning">{t("status.accessNotVerified")}</Badge>
             )}
             {state === "configured_unverified" && (
               <Badge tone="info">{t("status.windowsPolicyActive")}</Badge>
@@ -104,18 +105,12 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
   const r = useResource((api) => api.dashboard(), `dashboard-${epoch}`);
   const d = r.data;
   const cat = d?.protection_category;
-  const gpoActive =
-    d?.protection_verified === true ||
-    cat === "protection_active" ||
-    cat === "policy_applied_no_target" ||
-    cat === "protection_partial";
+  const gpoActive = d?.protection_verified === true && (cat === undefined || cat === "protection_active");
   const showNotValidatedBanner =
     !d ||
-    (!d.protection_verified &&
-      cat !== "protection_active" &&
-      cat !== "policy_applied_no_target" &&
-      cat !== "protection_partial" &&
-      (cat === undefined || d.not_validated_banner !== null));
+    !d.protection_verified ||
+    (cat !== undefined && cat !== "protection_active") ||
+    (cat !== undefined && d.not_validated_banner !== null);
 
   return (
     <div className="space-y-4">
@@ -141,9 +136,12 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
               data-testid="protection-category"
               data-category={d.protection_category}
               className={`rounded-lg border p-3.5 text-sm ${
-                d.protection_category === "protection_active" || d.protection_category === "policy_applied_no_target"
+                d.protection_category === "protection_active"
                   ? "border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-100"
-                  : d.protection_category === "protection_partial" || d.protection_category === "pending_apply"
+                  : d.protection_category === "policy_applied_no_target" ||
+                      d.protection_category === "protection_partial" ||
+                      d.protection_category === "external_denial_observed" ||
+                      d.protection_category === "pending_apply"
                     ? "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"
                     : "border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-100"
               }`}
@@ -152,9 +150,12 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
                 <div className="flex flex-wrap items-center gap-2 font-semibold">
                   <Badge
                     tone={
-                      d.protection_category === "protection_active" || d.protection_category === "policy_applied_no_target"
+                      d.protection_category === "protection_active"
                         ? "success"
-                        : d.protection_category === "protection_partial" || d.protection_category === "pending_apply"
+                        : d.protection_category === "policy_applied_no_target" ||
+                            d.protection_category === "protection_partial" ||
+                            d.protection_category === "external_denial_observed" ||
+                            d.protection_category === "pending_apply"
                           ? "warning"
                           : "neutral"
                     }
@@ -183,6 +184,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (p: PageId) => void 
               )}
             </section>
           )}
+          <VerificationStagesStrip verification={d.verification ?? d.windows_protection?.verification} />
           <ProtectionPanel p={d.windows_protection} />
           {d.windows_protection?.summary && <SummaryTiles s={d.windows_protection.summary} />}
           {d.windows_protection?.blockers && d.windows_protection.blockers.length > 0 && (

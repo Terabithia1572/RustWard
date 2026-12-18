@@ -184,7 +184,11 @@ pub fn validate_request(r: &Request) -> Result<(), IpcError> {
         | Request::RefreshInventory
         | Request::LoadSyntheticInventory
         | Request::PrepareDefaultDenySession => Ok(()),
-        Request::ApplyDeviceBlock { session_id, device_key, .. } => {
+        Request::ApplyDeviceBlock {
+            session_id,
+            device_key,
+            ..
+        } => {
             if let Some(sid) = session_id
                 && !(sid.len() == 16 && sid.bytes().all(|b| b.is_ascii_hexdigit()))
             {

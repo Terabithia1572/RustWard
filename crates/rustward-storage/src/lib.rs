@@ -29,8 +29,75 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
+use rustward_core::catalog::{BrandEntry, BrandIdentifier, IdentifierKind};
 use rustward_core::policy_edit::{ChangeRecord, EditOutcome, PolicyState};
 use sha2::{Digest, Sha256};
+
+fn same_brand_identifier(a: &BrandIdentifier, b: &BrandIdentifier) -> bool {
+    if a.kind != b.kind {
+        return false;
+    }
+    match a.kind {
+        IdentifierKind::InquiryVendor => {
+            a.value.trim_end().eq_ignore_ascii_case(b.value.trim_end())
+        }
+        IdentifierKind::UsbVid | IdentifierKind::HardwareId => {
+            a.value.trim().eq_ignore_ascii_case(b.value.trim())
+        }
+    }
+}
+
+fn identifier_claimed_by_other(
+    brands: &[BrandEntry],
+    self_id: &str,
+    ident: &BrandIdentifier,
+) -> bool {
+    if ident.kind == IdentifierKind::UsbVid {
+        return false;
+    }
+    brands.iter().any(|b| {
+        b.id != self_id
+            && b.identifiers
+                .iter()
+                .any(|existing| same_brand_identifier(existing, ident))
+    })
+}
+
+/// Merge built-in catalog updates with existing stored brands so upgrades add new
+/// official identifiers (e.g. SanDisk UASP) while preserving custom brands and
+/// operator-added or lab-verified identifiers on existing brands.
+fn merge_catalog_brands(latest: &[BrandEntry], existing: &[BrandEntry]) -> Vec<BrandEntry> {
+    let mut merged = latest.to_vec();
+    for old_brand in existing {
+        if let Some(target_idx) = merged.iter().position(|b| b.id == old_brand.id) {
+            for ident in &old_brand.identifiers {
+                if let Some(cur) = merged[target_idx]
+                    .identifiers
+                    .iter_mut()
+                    .find(|cur| same_brand_identifier(cur, ident))
+                {
+                    if ident.verification > cur.verification {
+                        cur.verification = ident.verification;
+                        if !ident.source.trim().is_empty() {
+                            cur.source = ident.source.clone();
+                        }
+                    }
+                } else if !identifier_claimed_by_other(&merged, &old_brand.id, ident) {
+                    merged[target_idx].identifiers.push(ident.clone());
+                }
+            }
+        } else {
+            let has_cross_brand_collision = old_brand
+                .identifiers
+                .iter()
+                .any(|ident| identifier_claimed_by_other(&merged, &old_brand.id, ident));
+            if !has_cross_brand_collision {
+                merged.push(old_brand.clone());
+            }
+        }
+    }
+    merged
+}
 
 pub use model::{
     AppSettings, AppUserRecord, ApprovedPolicyRecord, AuditCheckpoint, AuthAttemptOutcome,
@@ -743,13 +810,10 @@ impl Store {
         new_policy.policy_version = new_policy.policy_version.saturating_add(1);
         new_policy.catalog_version = latest_state.catalog.catalog_version.clone();
 
-        // Preserve any custom brands the administrator may have added
-        let mut merged_brands = latest_state.catalog.brands.clone();
-        for custom_brand in &active.state.catalog.brands {
-            if !merged_brands.iter().any(|b| b.id == custom_brand.id) {
-                merged_brands.push(custom_brand.clone());
-            }
-        }
+        // Merge official catalog updates while preserving custom brands and
+        // operator-added or lab-verified identifiers on existing built-in brands.
+        let merged_brands =
+            merge_catalog_brands(&latest_state.catalog.brands, &active.state.catalog.brands);
 
         let mut merged_catalog = latest_state.catalog.clone();
         merged_catalog.brands = merged_brands;
@@ -1085,7 +1149,12 @@ impl Store {
             where_sql.push_str(" AND kind = ?");
             args.push(k.to_owned().into());
         }
-        if let Some(d) = f.device_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = f
+            .device_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(" AND device_key = ?");
             args.push(d.to_owned().into());
         }
@@ -1101,7 +1170,12 @@ impl Store {
             where_sql.push_str(" AND simulated = ?");
             args.push(i64::from(sim).into());
         }
-        if let Some(mfg) = f.manufacturer_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(mfg) = f
+            .manufacturer_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (lower(COALESCE(manufacturer_id, '')) = lower(?)
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1109,7 +1183,12 @@ impl Store {
             args.push(mfg.to_owned().into());
             args.push(mfg.to_owned().into());
         }
-        if let Some(dev) = f.device_query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dev) = f
+            .device_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (instr(lower(COALESCE(device_key, '')), lower(?)) > 0
                   OR instr(lower(COALESCE(device_name, '')), lower(?)) > 0
@@ -1120,7 +1199,12 @@ impl Store {
                 args.push(dev.to_owned().into());
             }
         }
-        if let Some(win) = f.windows_user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(win) = f
+            .windows_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (instr(lower(COALESCE(windows_user, '')), lower(?)) > 0
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1128,7 +1212,12 @@ impl Store {
             args.push(win.to_owned().into());
             args.push(win.to_owned().into());
         }
-        if let Some(dec) = f.effective_decision.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dec) = f
+            .effective_decision
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (lower(COALESCE(effective_decision, '')) = lower(?)
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1136,7 +1225,12 @@ impl Store {
             args.push(dec.to_owned().into());
             args.push(dec.to_owned().into());
         }
-        if let Some(actor) = f.actor_username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(actor) = f
+            .actor_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             where_sql.push_str(
                 " AND (instr(lower(COALESCE(actor_username, '')), lower(?)) > 0
                   OR instr(lower(details_json), lower(?)) > 0)",
@@ -1729,6 +1823,7 @@ impl Store {
             allow_inst_json.to_owned(),
             deny_inst_json.to_owned(),
             deny_cls_json.to_owned(),
+            record.baseline_snapshot_json.clone().unwrap_or_default(),
             u8::from(record.retroactive).to_string(),
             u8::from(record.auto_reconcile).to_string(),
             record.approved_by.clone(),
@@ -1751,6 +1846,7 @@ impl Store {
             deny_json: String,
             allow_json: String,
             third_json: String,
+            baseline_snapshot_json: Option<String>,
             retroactive: bool,
             auto_reconcile: bool,
             approved_by: String,
@@ -1763,6 +1859,7 @@ impl Store {
                 "SELECT policy_version, revision_id, catalog_version, enforcement_mode,
                         allow_instance_ids_json, deny_instance_ids_json, deny_device_classes_json,
                         deny_ids_json, allow_ids_json, third_party_denies_json,
+                        baseline_snapshot_json,
                         retroactive, auto_reconcile, approved_by, approved_ms, signature_sha256
                  FROM approved_compound_policy WHERE id = 1",
                 [],
@@ -1778,11 +1875,12 @@ impl Store {
                         deny_json: r.get(7)?,
                         allow_json: r.get(8)?,
                         third_json: r.get(9)?,
-                        retroactive: r.get(10)?,
-                        auto_reconcile: r.get(11)?,
-                        approved_by: r.get(12)?,
-                        approved_ms: r.get(13)?,
-                        signature: r.get(14)?,
+                        baseline_snapshot_json: r.get(10)?,
+                        retroactive: r.get(11)?,
+                        auto_reconcile: r.get(12)?,
+                        approved_by: r.get(13)?,
+                        approved_ms: r.get(14)?,
+                        signature: r.get(15)?,
                     })
                 },
             )
@@ -1798,6 +1896,7 @@ impl Store {
             deny_json,
             allow_json,
             third_json,
+            baseline_snapshot_json,
             retroactive,
             auto_reconcile,
             approved_by,
@@ -1824,6 +1923,7 @@ impl Store {
             deny_ids: serde_json::from_str(&deny_json)?,
             allow_ids: serde_json::from_str(&allow_json)?,
             third_party_denies: serde_json::from_str(&third_json)?,
+            baseline_snapshot_json,
             retroactive,
             auto_reconcile,
             approved_by,
@@ -1878,8 +1978,9 @@ impl Store {
                  id, policy_version, revision_id, catalog_version, enforcement_mode,
                  allow_instance_ids_json, deny_instance_ids_json, deny_device_classes_json,
                  deny_ids_json, allow_ids_json, third_party_denies_json,
+                 baseline_snapshot_json,
                  retroactive, auto_reconcile, approved_by, approved_ms, signature_sha256
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT(id) DO UPDATE SET
                  policy_version = excluded.policy_version,
                  revision_id = excluded.revision_id,
@@ -1891,6 +1992,7 @@ impl Store {
                  deny_ids_json = excluded.deny_ids_json,
                  allow_ids_json = excluded.allow_ids_json,
                  third_party_denies_json = excluded.third_party_denies_json,
+                 baseline_snapshot_json = excluded.baseline_snapshot_json,
                  retroactive = excluded.retroactive,
                  auto_reconcile = excluded.auto_reconcile,
                  approved_by = excluded.approved_by,
@@ -1907,6 +2009,7 @@ impl Store {
                 deny_json,
                 allow_json,
                 third_json,
+                record.baseline_snapshot_json,
                 record.retroactive,
                 record.auto_reconcile,
                 record.approved_by,
@@ -1976,7 +2079,13 @@ impl Store {
                  username, display_name, role, password_hash, recovery_hash_sealed,
                  failed_attempts, locked_until_ms, created_ms, updated_ms
              ) VALUES (?1, ?2, 'admin', ?3, ?4, 0, NULL, ?5, ?5)",
-            params![username, display_name, password_hash, recovery_hash_sealed, now],
+            params![
+                username,
+                display_name,
+                password_hash,
+                recovery_hash_sealed,
+                now
+            ],
         )?;
         let id = tx.last_insert_rowid();
         Self::append_event_tx(
@@ -2158,8 +2267,7 @@ impl Store {
         max_failures: u32,
         lockout_ms: i64,
     ) -> Result<AuthAttemptOutcome, StorageError> {
-        const DUMMY_PHC: &str =
-            "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const DUMMY_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let candidate_user = username.trim();
         let now = self.clock.now_ms();
         let tx = self

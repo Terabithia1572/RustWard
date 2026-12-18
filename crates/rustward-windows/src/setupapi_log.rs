@@ -264,9 +264,8 @@ mod tests {
         assert!(k.unwrap().policy_forbidden);
 
         // SanDisk had an old 0xE0000248 followed by SUCCESS -> NOT currently active denial!
-        let s = parsed.has_active_policy_denial(
-            "SCSI\\DISK&VEN_USB&PROD_SANDISK_3.2GEN1\\7&1234&0&000000",
-        );
+        let s = parsed
+            .has_active_policy_denial("SCSI\\DISK&VEN_USB&PROD_SANDISK_3.2GEN1\\7&1234&0&000000");
         assert!(s.is_none());
     }
 }

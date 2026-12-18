@@ -46,13 +46,16 @@ pub enum RegData {
     Sz(String),
     /// `REG_MULTI_SZ`, as captured (never produced by a plan).
     MultiSz(Vec<String>),
-    /// Any other registry type, captured only as type and size so an
-    /// inspection can report it without interpreting it.
+    /// Any other registry type, captured with its type, size, and optional
+    /// raw payload so rollback can restore non-canonical values losslessly.
     Other {
         /// Win32 `REG_*` type code.
         reg_type: u32,
         /// Data size in bytes.
         bytes: usize,
+        /// Exact raw payload bytes when captured from Windows.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        raw_bytes: Vec<u8>,
     },
 }
 
@@ -97,6 +100,13 @@ pub struct PolicySnapshot {
     /// Values.
     #[serde(with = "as_entries")]
     pub values: BTreeMap<ValueRef, RegData>,
+    /// Preserved original Win32 `REG_*` types (e.g., `REG_EXPAND_SZ = 2` stored as `RegData::Sz`).
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "as_value_types"
+    )]
+    pub value_types: BTreeMap<ValueRef, u32>,
 }
 
 mod as_entries {
@@ -141,11 +151,57 @@ mod as_entries {
     }
 }
 
+mod as_value_types {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::ValueRef;
+
+    #[derive(Serialize)]
+    struct TypeEntryRef<'a> {
+        key: &'a str,
+        name: &'a str,
+        reg_type: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct TypeEntry {
+        key: String,
+        name: String,
+        reg_type: u32,
+    }
+
+    pub fn serialize<S: Serializer>(m: &BTreeMap<ValueRef, u32>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(m.iter().map(|(k, reg_type)| TypeEntryRef {
+            key: &k.key,
+            name: &k.name,
+            reg_type: *reg_type,
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<ValueRef, u32>, D::Error> {
+        Ok(Vec::<TypeEntry>::deserialize(d)?
+            .into_iter()
+            .map(|e| (ValueRef::new(&e.key, &e.name), e.reg_type))
+            .collect())
+    }
+}
+
 impl PolicySnapshot {
     /// Insert a value (builder).
     #[must_use]
     pub fn with(mut self, key: &str, name: &str, data: RegData) -> Self {
         self.values.insert(ValueRef::new(key, name), data);
+        self
+    }
+
+    /// Record an explicit Win32 registry type (e.g., `2` for `REG_EXPAND_SZ`) for rollback.
+    #[must_use]
+    pub fn with_value_type(mut self, key: &str, name: &str, reg_type: u32) -> Self {
+        self.value_types.insert(ValueRef::new(key, name), reg_type);
         self
     }
 
@@ -637,10 +693,17 @@ mod tests {
             .with(RESTRICTIONS_KEY, "Odd", RegData::MultiSz(vec!["a".into()]))
             .with(
                 RESTRICTIONS_KEY,
+                "Exp",
+                RegData::Sz("%SystemRoot%\\inf".into()),
+            )
+            .with_value_type(RESTRICTIONS_KEY, "Exp", 2)
+            .with(
+                RESTRICTIONS_KEY,
                 "Bin",
                 RegData::Other {
                     reg_type: 3,
                     bytes: 4,
+                    raw_bytes: vec![1, 2, 3, 4],
                 },
             );
         let json = serde_json::to_string(&s).unwrap();

@@ -2,14 +2,49 @@
 // backend (AppService + SQLite, same validation/authorization as the service)
 // through the development-only `stdio_backend` example binary. Never bundled.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve, dirname } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { ApiError, type Backend } from "../api/client";
 import type { Request, ResponseBody } from "../api/types";
 
-export const STDIO_BACKEND = process.env.RUSTWARD_STDIO_BACKEND ?? "";
+function findRepoRoot(): string {
+  if (import.meta.url.startsWith("file:")) {
+    const selfDir = dirname(fileURLToPath(import.meta.url));
+    const candidate = resolve(selfDir, "../../../..");
+    if (existsSync(resolve(candidate, "Cargo.toml"))) return candidate;
+  }
+  let dir = process.cwd();
+  for (let i = 0; i < 8; i++) {
+    if (existsSync(resolve(dir, "Cargo.toml")) && existsSync(resolve(dir, "crates/rustward-ui-bridge"))) {
+      return dir;
+    }
+    const parent = resolve(dir, "..");
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+
+const REPO_ROOT = findRepoRoot();
+
+/**
+ * Resolve a repository-relative or CWD-relative path independently of the
+ * caller's working directory (e.g., whether Vitest runs from repo root or from
+ * `apps/rustward-desktop`).
+ */
+export function resolveRepoPath(rawPath: string): string {
+  if (!rawPath || isAbsolute(rawPath)) return rawPath;
+  const cwdResolved = resolve(process.cwd(), rawPath);
+  if (existsSync(cwdResolved)) return cwdResolved;
+  const repoResolved = resolve(REPO_ROOT, rawPath);
+  if (existsSync(repoResolved)) return repoResolved;
+  return cwdResolved;
+}
+
+export const STDIO_BACKEND = resolveRepoPath(process.env.RUSTWARD_STDIO_BACKEND ?? "");
 
 export interface RealBackend {
   backend: Backend;
@@ -37,7 +72,7 @@ export function startRealBackend(
     delete env.RUSTWARD_DEV_POLICY_CAPTURE;
   } else if (options.policyCapture) {
     // A SYNTHETIC policy capture file stands in for the read-only registry read.
-    env.RUSTWARD_DEV_POLICY_CAPTURE = options.policyCapture;
+    env.RUSTWARD_DEV_POLICY_CAPTURE = resolveRepoPath(options.policyCapture);
   } else {
     env.RUSTWARD_DEV_POLICY_CAPTURE = "unavailable";
   }

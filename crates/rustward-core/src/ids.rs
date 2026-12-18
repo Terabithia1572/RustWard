@@ -322,6 +322,49 @@ pub fn parse_inquiry_identity(hardware_ids: &[String]) -> Option<InquiryIdentity
     })
 }
 
+/// Extract a fixed 8-character INQUIRY vendor identity from well-formed
+/// `<NS>\<Type><v(8)><rest>` hardware IDs when [`parse_inquiry_identity`] returns
+/// `None` (for example, snapshots that record only the full model-level ID
+/// without emitting a separate short vendor-level ID).
+///
+/// Only accepts non-generic `<NS>\<Type>...` IDs with consistent 8-character
+/// vendor fields across all parsed entries in the slice, never guesses from
+/// short/truncated strings, and leaves `parse_inquiry_identity` unchanged.
+#[must_use]
+pub fn extract_inquiry_vendor_fallback(hardware_ids: &[String]) -> Option<InquiryIdentity> {
+    if let Some(full) = parse_inquiry_identity(hardware_ids) {
+        return Some(full);
+    }
+    let parsed: Vec<_> = hardware_ids
+        .iter()
+        .filter(|id| !is_generic_storage_id(id))
+        .filter_map(|id| split_storage_id(id))
+        .filter(|(_, _, rest)| rest.is_ascii() && rest.len() >= INQUIRY_VENDOR_LEN)
+        .collect();
+    let &(ns, ty, first_rest) = parsed.first()?;
+    let vendor_field = &first_rest[..INQUIRY_VENDOR_LEN];
+    // Require all parsed storage IDs in the list to agree on the 8-char vendor field.
+    if !parsed.iter().all(|(_, _, r)| {
+        r.get(..INQUIRY_VENDOR_LEN)
+            .is_some_and(|v| v.eq_ignore_ascii_case(vendor_field))
+    }) {
+        return None;
+    }
+    let product_field = first_rest
+        .get(INQUIRY_VENDOR_LEN..)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let vendor_level_id = format!("{}{ty}{vendor_field}", ns.prefix());
+    Some(InquiryIdentity {
+        namespace: ns,
+        device_type: ty.to_owned(),
+        vendor_level_id,
+        vendor_field: vendor_field.to_owned(),
+        product_field,
+        revision_field: None,
+    })
+}
+
 /// Returns true if the identifier is a generic storage class or compatible ID.
 #[must_use]
 pub fn is_generic_storage_id(id: &str) -> bool {
@@ -378,7 +421,9 @@ pub fn validate_storage_hardware_id(id: &str) -> Result<(), &'static str> {
         return Err("system disk and internal buses are strictly protected and cannot be targeted");
     }
     if upper.starts_with("HID\\") || upper.contains("KBD") || upper.contains("MOU") {
-        return Err("input devices (keyboard, mouse) are strictly protected and cannot be targeted");
+        return Err(
+            "input devices (keyboard, mouse) are strictly protected and cannot be targeted",
+        );
     }
     Ok(())
 }

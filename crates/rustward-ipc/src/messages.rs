@@ -4,6 +4,7 @@
 use rustward_core::explain::Explanation;
 use rustward_core::policy::PolicyEnforcementMode;
 use rustward_core::policy_edit::{BulkManufacturerAction, ManufacturerInput};
+pub use rustward_enforcement::compound_policy::VerificationStagesView;
 pub use rustward_enforcement::compound_policy::{
     AuthoritativePolicyStatus, CandidateIdentifierView, CompiledWindowsPolicy, CompoundPolicyDiff,
     CompoundPolicyPlanView, ConfiguredIntention, DeviceOutcomeStatus, DeviceOverrideView,
@@ -317,7 +318,7 @@ pub enum Request {
         #[serde(default)]
         device_key: Option<String>,
         /// Include the "also apply to installed devices" option.
-        #[serde(default)]
+        #[serde(default = "default_true")]
         retroactive: bool,
     },
     /// Restore previous Windows policy via Local Group Policy COM API (administrator).
@@ -444,7 +445,7 @@ pub enum Request {
         #[serde(default)]
         apply_to_windows: bool,
         /// Apply retroactive flag to specific `DenyDeviceIDs` / `DenyInstanceIDs` (never class-wide).
-        #[serde(default)]
+        #[serde(default = "default_true")]
         retroactive: bool,
         /// Optimistic concurrency version check.
         expected_policy_version: u64,
@@ -460,7 +461,7 @@ pub enum Request {
         #[serde(default)]
         apply_to_windows: bool,
         /// Apply retroactive flag to specific `DenyDeviceIDs` / `DenyInstanceIDs` (never class-wide).
-        #[serde(default)]
+        #[serde(default = "default_true")]
         retroactive: bool,
         /// Optimistic concurrency version check.
         expected_policy_version: u64,
@@ -744,6 +745,9 @@ pub struct DashboardView {
     /// Outcome of service startup reconciliation (`reconciled`, `already_in_sync`, `skipped_disabled`, `failed`, `none`).
     #[serde(default)]
     pub startup_reconcile_status: Option<String>,
+    /// Explicit 5-stage verification breakdown separating write/readback from verified blocking.
+    #[serde(default)]
+    pub verification: VerificationStagesView,
 }
 
 /// Identifier view.
@@ -1485,6 +1489,9 @@ pub struct WindowsProtectionView {
     /// Active workstation enforcement mode (`default_deny` vs `default_allow`).
     #[serde(default)]
     pub enforcement_mode: PolicyEnforcementMode,
+    /// Explicit 5-stage verification breakdown for Windows DeviceInstall enforcement.
+    #[serde(default)]
+    pub verification: VerificationStagesView,
 }
 
 /// Counts of USB storage devices by Phase 6 category.
@@ -1829,4 +1836,60 @@ pub struct AboutInfoView {
     pub acknowledgments_tr: Vec<String>,
     /// Third-party notices.
     pub third_party_notices: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Request;
+
+    #[test]
+    fn request_retroactive_defaults_to_true_when_omitted() {
+        let apply_block: Request = serde_json::from_str(
+            r#"{"type":"apply_device_block","device_key":"0123456789abcdef0123456789abcdef"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            apply_block,
+            Request::ApplyDeviceBlock {
+                retroactive: true,
+                ..
+            }
+        ));
+
+        let set_mode: Request = serde_json::from_str(
+            r#"{"type":"set_enforcement_mode","mode":"default_deny","expected_policy_version":1}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            set_mode,
+            Request::SetEnforcementMode {
+                retroactive: true,
+                ..
+            }
+        ));
+
+        let allowlist: Request = serde_json::from_str(
+            r#"{"type":"apply_allowlist_selection","allowed_brand_ids":["sandisk"],"expected_policy_version":1}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            allowlist,
+            Request::ApplyAllowlistSelection {
+                retroactive: true,
+                default_deny_mode: true,
+                ..
+            }
+        ));
+
+        let compound: Request =
+            serde_json::from_str(r#"{"type":"apply_compound_policy","expected_policy_version":1}"#)
+                .unwrap();
+        assert!(matches!(
+            compound,
+            Request::ApplyCompoundPolicy {
+                retroactive: true,
+                ..
+            }
+        ));
+    }
 }

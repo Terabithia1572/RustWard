@@ -276,18 +276,18 @@ describe("V1.1 About page and Phase 13 protection banners", () => {
     expect(screen.queryByTestId("not-validated-banner")).not.toBeInTheDocument();
   });
 
-  it("shows policy_applied_no_target accurately without claiming unverified total denial", async () => {
+  it("shows policy_applied_no_target honestly as unverified warning until a target device is denied", async () => {
     renderApp("dashboard", {
       dashboardOverrides: {
-        protection_verified: true,
+        protection_verified: false,
         protection_category: "policy_applied_no_target",
         enforcement_state: "enforced",
-        not_validated_banner: null,
+        not_validated_banner: "Windows Grup İlkesi yazıldı ve geri okundu; henüz bağlı engelli hedef olmadığından gerçek engelleme doğrulanmadı.",
       },
     });
 
     await screen.findByTestId("protection-category");
     expect(screen.getByTestId("protection-category")).toHaveTextContent("GPO Politikası Uygulandı (Hedef Cihaz Bağlı Değil)");
-    expect(screen.queryByTestId("not-validated-banner")).not.toBeInTheDocument();
+    expect(screen.getByTestId("not-validated-banner")).toBeInTheDocument();
   });
 });

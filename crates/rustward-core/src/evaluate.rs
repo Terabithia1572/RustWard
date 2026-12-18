@@ -12,7 +12,175 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::ValidatedCatalog;
 use crate::classify::{Classification, DeviceCategory, StorageScope, classify};
 use crate::device::{DeviceRecord, DeviceSnapshot};
+use crate::ids::{InquiryIdentity, extract_inquiry_vendor_fallback, parse_usb_vid_pid};
 use crate::policy::{PolicyMode, ValidatedPolicy};
+
+/// Shared, fail-closed technical brand identity resolution for a storage device.
+/// Never matches friendly names, descriptions, or uncorroborated bare USB VIDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TechnicalBrandResolution<'a> {
+    /// Matched to a known catalog brand via non-conflicting INQUIRY, corroborated
+    /// UASP product+VID, or exact catalog hardware ID.
+    Matched {
+        /// Catalog brand identifier.
+        brand_id: &'a str,
+        /// Recoverable INQUIRY identity used during matching, if any.
+        inquiry: Option<InquiryIdentity>,
+        /// USB VID:xxxx string if known.
+        usb_vid_hex: Option<String>,
+        /// Resolved via UASP product+VID or exact catalog `HardwareId`.
+        via_uasp_or_hwid: bool,
+        /// Whether a conflicting catalog USB VID was detected.
+        conflicting_vid_brands: Option<Vec<String>>,
+    },
+    /// Generic INQUIRY vendor (for example `USB`, `Generic`, `VendorC`) that did
+    /// not match an allowed/configured hardware profile.
+    GenericVendor {
+        /// Human-readable INQUIRY vendor string.
+        vendor: String,
+        /// Recovered INQUIRY identity.
+        inquiry: InquiryIdentity,
+    },
+    /// Non-generic INQUIRY vendor not present in the catalog.
+    UnknownVendor {
+        /// Human-readable INQUIRY vendor string.
+        vendor: String,
+        /// Recovered INQUIRY identity.
+        inquiry: InquiryIdentity,
+    },
+    /// No enforceable `USBSTOR\` / `SCSI\` / catalog `HardwareId` identity found.
+    MissingIdentity,
+}
+
+fn effective_usb_vid(device: &DeviceRecord, classification: &Classification) -> Option<u16> {
+    classification
+        .usb_ancestor
+        .as_ref()
+        .map(|u| u.ids.vid)
+        .or_else(|| {
+            device
+                .parent_instance_id
+                .as_deref()
+                .and_then(parse_usb_vid_pid)
+                .map(|u| u.vid)
+        })
+}
+
+/// Resolve a device's technical manufacturer brand using the shared fail-closed rules
+/// enforced by both `evaluate_device` and Windows policy compilation.
+#[must_use]
+pub fn resolve_technical_device_brand<'a>(
+    device: &DeviceRecord,
+    classification: &Classification,
+    policy: Option<&ValidatedPolicy>,
+    catalog: &'a ValidatedCatalog,
+) -> TechnicalBrandResolution<'a> {
+    let inquiry_opt = classification
+        .inquiry
+        .clone()
+        .or_else(|| extract_inquiry_vendor_fallback(&device.hardware_ids));
+    let usb_vid = effective_usb_vid(device, classification);
+    let usb_vid_hex = usb_vid.map(|v| format!("{v:04X}"));
+    let vid_brands = usb_vid.map_or(&[][..], |v| catalog.brands_for_vid(v));
+
+    let Some(inq) = inquiry_opt else {
+        if let Some(b) = device
+            .hardware_ids
+            .iter()
+            .filter_map(|h| catalog.brand_for_hardware_id(h))
+            .find(|&b| vid_brands.is_empty() || vid_brands.iter().any(|vb| vb == b))
+        {
+            return TechnicalBrandResolution::Matched {
+                brand_id: b,
+                inquiry: None,
+                usb_vid_hex,
+                via_uasp_or_hwid: true,
+                conflicting_vid_brands: None,
+            };
+        }
+        return TechnicalBrandResolution::MissingIdentity;
+    };
+
+    let vendor = inq.vendor_display();
+    let mut via_uasp_or_hwid = false;
+    let mut resolved_brand = catalog.brand_for_inquiry_field(&inq.vendor_field);
+
+    if resolved_brand.is_none() && catalog.is_generic_vendor(&inq.vendor_field) {
+        if !vid_brands.is_empty() {
+            for vb in vid_brands {
+                if let Some(entry) = catalog.brand(vb) {
+                    let prod_matches = inq.product_display().as_deref().is_some_and(|p| {
+                        let p_upper = p.to_ascii_uppercase();
+                        p_upper.contains(&entry.id.to_ascii_uppercase())
+                            || p_upper.contains(&entry.display_name.to_ascii_uppercase())
+                    }) || inq.product_field.as_deref().is_some_and(|p| {
+                        let p_upper = p.to_ascii_uppercase();
+                        p_upper.contains(&entry.id.to_ascii_uppercase())
+                            || p_upper.contains(&entry.display_name.to_ascii_uppercase())
+                    });
+                    if prod_matches {
+                        resolved_brand = Some(vb.as_str());
+                        via_uasp_or_hwid = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if resolved_brand.is_none() {
+            let hwid_brand = device
+                .hardware_ids
+                .iter()
+                .filter_map(|h| catalog.brand_for_hardware_id(h))
+                .find(|&b| {
+                    let configured = policy.is_none_or(|p| p.brand_allowed(b) || p.brand_denied(b));
+                    let vid_corroborated = vid_brands.iter().any(|vb| vb == b);
+                    vid_corroborated && (configured || b != "vendorc")
+                });
+            if let Some(b) = hwid_brand {
+                resolved_brand = Some(b);
+                via_uasp_or_hwid = true;
+            } else {
+                return TechnicalBrandResolution::GenericVendor {
+                    vendor,
+                    inquiry: inq,
+                };
+            }
+        }
+    }
+
+    if resolved_brand.is_none()
+        && let Some(b) = device
+            .hardware_ids
+            .iter()
+            .filter_map(|h| catalog.brand_for_hardware_id(h))
+            .next()
+    {
+        resolved_brand = Some(b);
+        via_uasp_or_hwid = true;
+    }
+
+    match resolved_brand {
+        None => TechnicalBrandResolution::UnknownVendor {
+            vendor,
+            inquiry: inq,
+        },
+        Some(brand) => {
+            let conflicting_vid_brands =
+                if !vid_brands.is_empty() && !vid_brands.iter().any(|x| x == brand) {
+                    Some(vid_brands.to_vec())
+                } else {
+                    None
+                };
+            TechnicalBrandResolution::Matched {
+                brand_id: brand,
+                inquiry: Some(inq),
+                usb_vid_hex,
+                via_uasp_or_hwid,
+                conflicting_vid_brands,
+            }
+        }
+    }
+}
 
 /// Verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,152 +313,134 @@ fn identity_verdict(
     catalog: &ValidatedCatalog,
     evidence: &mut Vec<Evidence>,
 ) -> (Verdict, DecisionReason) {
-    let Some(inq) = classification.inquiry.as_ref() else {
+    let resolved = resolve_technical_device_brand(device, classification, Some(policy), catalog);
+    let record_inquiry_evidence = |inq: &InquiryIdentity,
+                                   via_uasp: bool,
+                                   entry_name: Option<&str>,
+                                   usb_vid: Option<&str>,
+                                   evidence: &mut Vec<Evidence>| {
         evidence.push(ev(
-            EvidenceKind::Warning,
+            EvidenceKind::Enforceable,
             "hardware_ids",
-            "no vendor-level USBSTOR/SCSI hardware ID found; brand cannot be determined".into(),
+            format!("vendor-level hardware ID {:?}", inq.vendor_level_id),
         ));
-        return (Verdict::Deny, DecisionReason::MissingEnforceableIdentity);
+        if inq.namespace.shared_with_internal_disks() {
+            evidence.push(ev(
+                EvidenceKind::Warning,
+                "hardware_ids",
+                "SCSI-namespace ID: shared with internal/virtual disks; UASP enumeration not yet observed on hardware".into(),
+            ));
+        }
+        if via_uasp
+            && let (Some(name), Some(vid)) = (entry_name, usb_vid)
+            && catalog.is_generic_vendor(&inq.vendor_field)
+        {
+            evidence.push(ev(
+                EvidenceKind::Corroborating,
+                "uasp_brand_resolved",
+                format!(
+                    "generic INQUIRY vendor {:?} resolved to brand {:?} via USB VID {} and product identifier",
+                    inq.vendor_display(),
+                    name,
+                    vid
+                ),
+            ));
+        }
     };
-    let vendor = inq.vendor_display();
-    evidence.push(ev(
-        EvidenceKind::Enforceable,
-        "hardware_ids",
-        format!("vendor-level hardware ID {:?}", inq.vendor_level_id),
-    ));
-    if inq.namespace.shared_with_internal_disks() {
-        evidence.push(ev(
-            EvidenceKind::Warning,
-            "hardware_ids",
-            "SCSI-namespace ID: shared with internal/virtual disks; UASP enumeration not yet observed on hardware".into(),
-        ));
-    }
-    let mut resolved_brand = catalog.brand_for_inquiry_field(&inq.vendor_field);
-    if resolved_brand.is_none() && catalog.is_generic_vendor(&inq.vendor_field) {
-        // For UASP/SCSI devices where the controller reports a generic vendor (e.g. "     USB"),
-        // check whether the product field and USB ancestor VID identify a catalog brand with enforceable identifiers
-        if let Some(usb) = &classification.usb_ancestor {
-            let vid_brands = catalog.brands_for_vid(usb.ids.vid);
-            for vb in vid_brands {
-                if let Some(entry) = catalog.brand(vb) {
-                    let prod_matches = inq.product_display().as_deref().is_some_and(|p| {
-                        let p_upper = p.to_ascii_uppercase();
-                        p_upper.contains(&entry.id.to_ascii_uppercase())
-                            || p_upper.contains(&entry.display_name.to_ascii_uppercase())
-                    }) || inq.product_field.as_deref().is_some_and(|p| {
-                        let p_upper = p.to_ascii_uppercase();
-                        p_upper.contains(&entry.id.to_ascii_uppercase())
-                            || p_upper.contains(&entry.display_name.to_ascii_uppercase())
-                    });
-                    if prod_matches {
-                        resolved_brand = Some(vb.as_str());
-                        evidence.push(ev(
-                            EvidenceKind::Corroborating,
-                            "uasp_brand_resolved",
-                            format!(
-                                "generic INQUIRY vendor {:?} resolved to brand {:?} via USB VID {:04X} and product identifier",
-                                inq.vendor_display(),
-                                entry.display_name,
-                                usb.ids.vid
-                            ),
-                        ));
-                        break;
-                    }
-                }
+
+    match resolved {
+        TechnicalBrandResolution::MissingIdentity => {
+            evidence.push(ev(
+                EvidenceKind::Warning,
+                "hardware_ids",
+                "no vendor-level USBSTOR/SCSI hardware ID found; brand cannot be determined".into(),
+            ));
+            (Verdict::Deny, DecisionReason::MissingEnforceableIdentity)
+        }
+        TechnicalBrandResolution::GenericVendor { vendor, inquiry } => {
+            record_inquiry_evidence(&inquiry, false, None, None, evidence);
+            match policy.policy().enforcement_mode {
+                crate::policy::PolicyEnforcementMode::DefaultAllow => (
+                    Verdict::Allow,
+                    DecisionReason::GenericVendorIdentity { vendor },
+                ),
+                crate::policy::PolicyEnforcementMode::DefaultDeny => (
+                    Verdict::Deny,
+                    DecisionReason::GenericVendorIdentity { vendor },
+                ),
             }
         }
-        if resolved_brand.is_none() {
-            // Check exact corroborated HardwareId match on catalog before falling back to GenericVendorIdentity.
-            let hwid_brand = device
-                .hardware_ids
-                .iter()
-                .filter_map(|h| catalog.brand_for_hardware_id(h))
-                .find(|&b| {
-                    let configured = policy.brand_allowed(b) || policy.brand_denied(b);
-                    let vid_corroborated = classification
-                        .usb_ancestor
-                        .as_ref()
-                        .is_some_and(|u| catalog.brands_for_vid(u.ids.vid).iter().any(|vb| vb == b));
-                    vid_corroborated && (configured || b != "vendorc")
-                });
-            if let Some(b) = hwid_brand {
-                resolved_brand = Some(b);
-            } else {
-                return match policy.policy().enforcement_mode {
-                    crate::policy::PolicyEnforcementMode::DefaultAllow => (
-                        Verdict::Allow,
-                        DecisionReason::GenericVendorIdentity { vendor },
-                    ),
-                    crate::policy::PolicyEnforcementMode::DefaultDeny => (
-                        Verdict::Deny,
-                        DecisionReason::GenericVendorIdentity { vendor },
-                    ),
-                };
+        TechnicalBrandResolution::UnknownVendor { vendor, inquiry } => {
+            record_inquiry_evidence(&inquiry, false, None, None, evidence);
+            match policy.policy().enforcement_mode {
+                crate::policy::PolicyEnforcementMode::DefaultAllow => (
+                    Verdict::Allow,
+                    DecisionReason::UnknownManufacturer { vendor },
+                ),
+                crate::policy::PolicyEnforcementMode::DefaultDeny => (
+                    Verdict::Deny,
+                    DecisionReason::UnknownManufacturer { vendor },
+                ),
             }
         }
-    }
-    if resolved_brand.is_none() {
-        resolved_brand = device
-            .hardware_ids
-            .iter()
-            .filter_map(|h| catalog.brand_for_hardware_id(h))
-            .next();
-    }
-    match resolved_brand {
-        None => match policy.policy().enforcement_mode {
-            crate::policy::PolicyEnforcementMode::DefaultAllow => (
-                Verdict::Allow,
-                DecisionReason::UnknownManufacturer { vendor },
-            ),
-            crate::policy::PolicyEnforcementMode::DefaultDeny => (
-                Verdict::Deny,
-                DecisionReason::UnknownManufacturer { vendor },
-            ),
-        },
-        // An explicit deny always wins (validation also forbids a brand
-        // that is both allowed and denied).
-        Some(brand) if policy.brand_denied(brand) => (
-            Verdict::Deny,
-            DecisionReason::BrandDenied {
-                brand_id: brand.to_owned(),
-            },
-        ),
-        Some(brand) if policy.brand_allowed(brand) => {
-            if let Some(usb) = &classification.usb_ancestor {
-                let vid_brands = catalog.brands_for_vid(usb.ids.vid);
-                if !vid_brands.is_empty() && !vid_brands.iter().any(|x| x == brand) {
+        TechnicalBrandResolution::Matched {
+            brand_id: brand,
+            inquiry,
+            usb_vid_hex,
+            via_uasp_or_hwid,
+            conflicting_vid_brands,
+        } => {
+            if let Some(ref inq) = inquiry {
+                let entry_name = catalog.brand(brand).map(|b| b.display_name.as_str());
+                record_inquiry_evidence(
+                    inq,
+                    via_uasp_or_hwid,
+                    entry_name,
+                    usb_vid_hex.as_deref(),
+                    evidence,
+                );
+            }
+            if policy.brand_denied(brand) {
+                (
+                    Verdict::Deny,
+                    DecisionReason::BrandDenied {
+                        brand_id: brand.to_owned(),
+                    },
+                )
+            } else if policy.brand_allowed(brand) {
+                if let (Some(vid), Some(vid_brands)) = (usb_vid_hex, conflicting_vid_brands) {
                     return (
                         Verdict::Deny,
                         DecisionReason::ConflictingIdentifiers {
                             inquiry_brand: brand.to_owned(),
-                            usb_vid: usb.ids.vid_hex(),
-                            vid_brands: vid_brands.to_vec(),
+                            usb_vid: vid,
+                            vid_brands,
                         },
                     );
                 }
+                (
+                    Verdict::Allow,
+                    DecisionReason::BrandAllowed {
+                        brand_id: brand.to_owned(),
+                    },
+                )
+            } else {
+                match policy.policy().enforcement_mode {
+                    crate::policy::PolicyEnforcementMode::DefaultAllow => (
+                        Verdict::Allow,
+                        DecisionReason::BrandNotAllowed {
+                            brand_id: brand.to_owned(),
+                        },
+                    ),
+                    crate::policy::PolicyEnforcementMode::DefaultDeny => (
+                        Verdict::Deny,
+                        DecisionReason::BrandNotAllowed {
+                            brand_id: brand.to_owned(),
+                        },
+                    ),
+                }
             }
-            (
-                Verdict::Allow,
-                DecisionReason::BrandAllowed {
-                    brand_id: brand.to_owned(),
-                },
-            )
         }
-        Some(brand) => match policy.policy().enforcement_mode {
-            crate::policy::PolicyEnforcementMode::DefaultAllow => (
-                Verdict::Allow,
-                DecisionReason::BrandNotAllowed {
-                    brand_id: brand.to_owned(),
-                },
-            ),
-            crate::policy::PolicyEnforcementMode::DefaultDeny => (
-                Verdict::Deny,
-                DecisionReason::BrandNotAllowed {
-                    brand_id: brand.to_owned(),
-                },
-            ),
-        },
     }
 }
 

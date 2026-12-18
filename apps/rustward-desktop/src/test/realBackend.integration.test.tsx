@@ -9,8 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Api } from "../api/client";
 import { App, type PageId } from "../App";
 import type { ResponseBody } from "../api/types";
-import { resolve } from "node:path";
-import { startRealBackend, type RealBackend } from "./stdioBackend";
+import { resolveRepoPath, startRealBackend, type RealBackend } from "./stdioBackend";
 
 const BANNER_TR = "Koruma henüz gerçek Windows ortamında doğrulanmadı.";
 const FORBIDDEN_BLOCKED_CLAIM = /USB engellenmiştir|engellendi|blocked successfully/i;
@@ -279,8 +278,8 @@ describe("real backend: standard user (no administrator rights)", () => {
   });
 });
 
-// Tests run from apps/rustward-desktop (vitest root).
-const POLICY_FIXTURE = resolve(process.cwd(), "../../tests/fixtures/policy-capture-synthetic.json");
+// CWD-independent fixture path (works from both apps/rustward-desktop and repo root).
+const POLICY_FIXTURE = resolveRepoPath("tests/fixtures/policy-capture-synthetic.json");
 
 describe("real backend: enforcement readiness (read-only)", () => {
   it("inspects a synthetic policy capture, merges around existing entries and keeps activation disabled", async () => {
